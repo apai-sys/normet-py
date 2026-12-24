@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -683,3 +684,161 @@ def test_pr6_plot_policy_placebo_audit_contracts(tmp_path: Path) -> None:
             eff_valid.plot(axes=(ax_single,))  # type: ignore[arg-type]
     finally:
         plt.close(fig3)
+
+
+def _null_record(n_days: int = 90) -> tuple[pd.DataFrame, list[str], pd.Timestamp]:
+    bm = make_synthetic_benchmark(
+        "F1_additive",
+        n_days=n_days,
+        event_start_day=n_days - 8,
+        event_duration_hours=72,
+        null_control=True,
+        seed=17,
+    )
+    met = ["ws", "blh", "t2m"]
+    return add_calendar_covariates(bm.df.set_index("date")[["value", *met]]), met, bm.event_start
+
+
+def test_default_placebo_count_reaches_conformal_validity_at_five_percent() -> None:
+    """alpha=0.05 needs 19 windows: a fixed cap of 12 could never give an interval."""
+    df, met, freeze = _null_record()
+    est = _stub_est(context_length=96)
+    kw = dict(freeze_at=freeze, horizon_hours=72, met_features=met)
+    at_05 = run_pre_intervention_placebo_audit(est, df, "value", alpha=0.05, **kw)
+    assert len(at_05.windows) == 19 and at_05.conformal_valid
+    assert len(run_pre_intervention_placebo_audit(est, df, "value", alpha=0.10, **kw).windows) == 12
+
+
+def test_conformal_interval_needs_disjoint_windows_over_the_same_leads(tmp_path: Path) -> None:
+    df, met, freeze = _null_record()
+    est = _stub_est(context_length=96)
+    kw = dict(freeze_at=freeze, horizon_hours=72, met_features=met)
+
+    overlapping = run_pre_intervention_placebo_audit(est, df, "value", n_placebos=40, **kw)
+    assert overlapping.metadata["windows_non_overlapping"] is False
+    assert overlapping.conformal_valid is False and np.isnan(overlapping.conformal_radius)
+    assert "overlapping" in overlapping.conformal_invalid_reason
+
+    disjoint = run_pre_intervention_placebo_audit(est, df, "value", **kw)
+    design = ICNDesign(
+        task_mode="pre_intervention_frozen",
+        freeze_at=str(freeze),
+        direction="forward",
+        block_h=24,
+        stride=24,
+        context_length=96,
+        n_resamples=2,
+        seed=3,
+    )
+    res = normalise_in_context(est, df, "value", design=design, met_features=met)
+
+    matched = frozen_policy_effect_interval(res, disjoint)
+    assert matched.conformal_valid and matched.conformal_invalid_reason is None
+    assert not frozen_policy_effect_interval(res, overlapping).conformal_valid
+
+    longer = frozen_policy_effect_interval(res, disjoint, post_end=freeze + pd.Timedelta(hours=144))
+    assert not longer.conformal_valid and np.isnan(longer.conformal_ci_low)
+    assert "horizon_mismatch" in longer.to_markdown()
+
+    later = frozen_policy_effect_interval(res, disjoint, post_start=freeze + pd.Timedelta(hours=24))
+    assert "lead_mismatch" in later.conformal_invalid_reason
+    assert later.to_dict()["placebo"]["starts_at_freeze"] is False
+    # leads run from the freeze, so the last day lies past the placebo horizon
+    assert later.horizon_bands["lead_hour"].iloc[0] == 24.0
+    assert np.isfinite(later.horizon_bands["pointwise_low"].iloc[:48]).all()
+    assert later.horizon_bands["pointwise_low"].iloc[48:].isna().all()
+    import matplotlib.pyplot as plt
+
+    plt.close(later.plot())
+
+
+def test_placebo_t_interval_covers_a_zero_effect_with_few_windows() -> None:
+    """HAC sees only variation inside the window; the placebo spread also sees a shared error."""
+    from normet.foundation.policy_audit import _placebo_t_halfwidth
+
+    rng = np.random.default_rng(0)
+    for n in (3, 5, 8):
+        draws = rng.normal(0.0, 2.0, (4000, n + 1))
+        missed = [abs(d[-1]) > _placebo_t_halfwidth(d[:-1], 0.10) for d in draws]
+        assert 0.05 < np.mean(missed) < 0.115
+    assert np.isnan(_placebo_t_halfwidth(np.array([1.0, -1.0]), 0.10))
+
+
+def test_placebo_flag_is_the_rank_test_of_comparable_windows() -> None:
+    df, met, freeze = _null_record()
+    est = _stub_est()
+    design = ICNDesign(
+        block_h=72,
+        stride=72,
+        context_length=96,
+        n_resamples=2,
+        direction="forward",
+        task_mode="pre_intervention_frozen",
+        freeze_at=str(freeze),
+    )
+    res = normalise_in_context(est, df, "value", design=design, met_features=met)
+
+    def audit_with(n: int):
+        return run_pre_intervention_placebo_audit(
+            est, df, "value", freeze_at=freeze, n_placebos=n, horizon_hours=72, met_features=met
+        )
+
+    full = audit_with(12)
+    ranked = np.sort(np.abs(full.windows["mean_effect"].to_numpy()))
+    base = frozen_policy_effect_interval(res, full)
+    assert base.conformal_valid
+    # ceil(0.9 * 13) = 12: the largest of twelve, not the interpolated 90% quantile
+    assert base.placebo_band_halfwidth == pytest.approx(ranked[-1])
+    assert base.placebo_band_halfwidth > np.quantile(ranked, 0.9)
+
+    # Shift the observations so that the effect falls on either side of the critical value
+    for target, expected in ((0.5 * (ranked[-2] + ranked[-1]), False), (1.01 * ranked[-1], True)):
+        shifted = replace(res, observed=res.observed + (target - base.mean_effect))
+        out = frozen_policy_effect_interval(shifted, full)
+        assert out.effect_exceeds_placebo is expected
+        assert (out.placebo_p_value <= out.alpha) is expected
+        assert (out.conformal_ci_low > 0.0 or out.conformal_ci_high < 0.0) is expected
+
+    # Too few windows, or a window of another length: no test, however large the effect
+    huge = replace(res, observed=res.observed + 1000.0)
+    for out in (
+        frozen_policy_effect_interval(huge, audit_with(4)),
+        frozen_policy_effect_interval(huge, full, post_end=freeze + pd.Timedelta(hours=48)),
+    ):
+        assert out.effect_exceeds_placebo is False and np.isnan(out.placebo_band_halfwidth)
+        assert "not testable" in out.to_markdown()
+        assert out.to_dict()["placebo"]["band_halfwidth"] is None
+
+
+def test_placebo_t_interval_is_reported_when_conformal_is_not(tmp_path: Path) -> None:
+    df, met, freeze = _null_record()
+    est = _stub_est()
+    design = ICNDesign(
+        block_h=72,
+        stride=72,
+        context_length=96,
+        n_resamples=2,
+        direction="forward",
+        task_mode="pre_intervention_frozen",
+        freeze_at=str(freeze),
+    )
+    res = normalise_in_context(est, df, "value", design=design, met_features=met)
+    audit = run_pre_intervention_placebo_audit(
+        est, df, "value", freeze_at=freeze, n_placebos=4, horizon_hours=72, met_features=met
+    )
+    out = frozen_policy_effect_interval(res, audit)
+    assert not out.conformal_valid
+    assert out.placebo_t_ci_low < out.mean_effect < out.placebo_t_ci_high
+    assert out.to_dict()["placebo"]["t_ci_low"] == pytest.approx(out.placebo_t_ci_low)
+    assert "variation within the window only" in out.to_markdown()
+    assert "includes the weather of this window" not in out.to_markdown()
+    assert "includes the weather of this window" in replace(out, mode="level").to_markdown()
+
+    # Another length or start is not what the placebo windows measured
+    for kw in (
+        {"post_end": freeze + pd.Timedelta(hours=48)},
+        {"post_start": freeze + pd.Timedelta(hours=24)},
+    ):
+        other = frozen_policy_effect_interval(res, audit, **kw)
+        assert np.isnan(other.placebo_t_ci_low) and not other.effect_exceeds_placebo_t
+        assert other.to_dict()["placebo"]["t_ci_high"] is None

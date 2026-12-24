@@ -32,6 +32,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Placebo t interval.** `frozen_policy_effect_interval` reports
+  `placebo_t_ci_low`/`placebo_t_ci_high` and `effect_exceeds_placebo_t`, a policy
+  interval that includes the baseline's own error and needs three placebo windows
+  (split-conformal needs nine at `alpha=0.10`). With no effect it excluded zero in 6-11%
+  of simulated windows. The HAC and bootstrap intervals did so in 35-74%; certificates
+  and figures now label them as variation within the window only.
+- **`effect_exceeds_placebo` is now a rank test at level `alpha`.** It is `True` when
+  `placebo_p_value <= alpha` and the placebo windows are disjoint and match the policy
+  window's length and start. `placebo_band_halfwidth` is the matching critical value, and
+  NaN when the test cannot be made (for example with fewer than nine windows at
+  `alpha=0.10`). The former interpolated quantile flagged 13-32% of simulated windows
+  without an effect at a nominal 10%; the new one flags 5-10% where it
+  can be made. Earlier `True` flags may change.
 - **Aggregate replay speed.** `evaluate_aggregate_forecast` reuses training windows between
   origins, and no longer traces Python allocations by default: tracing slowed the tree models
   up to 2.7 times and counted towards their reported latency. `peak_tracemalloc_mb` is NaN
@@ -81,6 +94,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Failed refits in `uncertainty_bands` and `placebo_in_time`** are now always reported.
   They were logged only at debug level unless more than half failed (bands), or not counted
   at all (placebo cutoffs), although the interval or p-value rested on fewer runs.
+- **Policy effects with `mode="level"`** are now described as including the weather of the
+  evaluation window (docstring and certificate). In a simulation without any policy, the level
+  and factual effects differed by the window's weather anomaly (r = 0.97). Values are unchanged,
+  and the default `mode="factual"` is net of weather.
 - **Chronos weather pools with gaps.** Draws come from hours that have weather, and
   trajectories lack it in at most a tenth of their hours. `do_all`, `do_all_multisite`,
   `decompose` and the GUI put `resample_df` on an hourly grid, so a pool of three winters was
@@ -120,6 +137,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Difference-in-differences baseline.** A donor missing on some days no longer
   shifts the counterfactual by its level: with 15 of 40 post days missing at one
   donor, a zero effect was estimated as 5.6. Complete panels are unchanged.
+- **Policy placebo audit.** `conformal_valid` now also requires disjoint placebo
+  windows and a post window with the same length and start as theirs. The
+  default window count reaches what `alpha` needs (19 at 0.05, formerly capped
+  at 12). `lead_hour` counts from the freeze, also with a later `post_start`.
 - **Frozen baselines.** A window starts exactly at `freeze_at` when it lies off
   the stride grid. The hours after it used a context ending up to a stride early.
 - **Residual debiasing.** `debias_icn_residuals` leaves a record with fewer than 15
