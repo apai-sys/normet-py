@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from ._shared import (
     resolve_model_file,
     resolve_sample_weight,
     save_joblib_model,
+    tuning_folds,
 )
 
 log = get_logger(__name__)
@@ -40,7 +42,20 @@ _PASSTHROUGH = {
     "groups",
     "custom_hp",
 }
-_BACKEND_ONLY_KEYS = {"save_model", "path", "filename", "cv_strategy", "cv_folds"}
+_BACKEND_ONLY_KEYS = {"save_model", "path", "filename", "cv_strategy", "cv_folds", "cv_embargo"}
+
+
+class _FixedFolds:
+    """Folds chosen beforehand, as the splitter object FLAML takes."""
+
+    def __init__(self, folds: list[tuple[np.ndarray, np.ndarray]]) -> None:
+        self.folds = folds
+
+    def get_n_splits(self, *_: Any, **__: Any) -> int:
+        return len(self.folds)
+
+    def split(self, *_: Any, **__: Any) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        return iter(self.folds)
 
 
 def _import_flaml_automl() -> Any:
@@ -121,7 +136,14 @@ def train_flaml(
     n_cores: int | None = None,
     sample_weight: str | np.ndarray | pd.Series | None = None,
 ) -> object:
-    """Train a model with FLAML AutoML and tag it with ``backend='flaml'``."""
+    """Train a model with FLAML AutoML and tag it with ``backend='flaml'``.
+
+    ``model_config["cv_strategy"]`` sets the folds that score a trial, as for LightGBM: ``"auto"``
+    (default) uses ``"blocked"``, contiguous in time with ``cv_embargo`` steps (one day) left out
+    on each side, where the rows carry dates. ``"random"`` leaves the choice to FLAML, as does an
+    ``"auto"`` run with ``split_type``, ``groups`` or ``eval_method="holdout"`` of its own.
+    ``"time"`` trains on the past of each fold.
+    """
     covariates, df_sub, df_train, train_mask = prepare_training_frame(df, target, covariates)
     weights_vec = resolve_sample_weight(sample_weight, df, df_sub, train_mask)
     default_cfg: dict[str, Any] = {
@@ -161,28 +183,31 @@ def train_flaml(
         raise ValueError(
             f"Unknown FLAML `cv_strategy` {cv_strategy!r}; expected 'auto', 'random', 'blocked', or 'time'."
         )
-    if cv_strategy in {"blocked", "time"} and "split_type" not in (model_config or {}):
+    own_split = "split_type" in (model_config or {})
+    folds = None
+    if not own_split and (
+        cv_strategy == "blocked"
+        or cv_strategy == "auto"
+        and default_cfg.get("groups") is None
+        and default_cfg["eval_method"] != "holdout"
+        and default_cfg["task"] == "regression"
+    ):
+        n_folds = int(default_cfg.get("n_splits") or default_cfg.get("cv_folds") or 5)
+        embargo = default_cfg.get("cv_embargo")
+        folds = tuning_folds(
+            df_sub, cv_strategy, n_folds, None if embargo is None else int(embargo)
+        )
+    if folds is not None:
+        X_tr, y_tr = X_tr.reset_index(drop=True), y_tr.reset_index(drop=True)
+        automl_kwargs.update(split_type=_FixedFolds(folds), eval_method="cv", n_splits=len(folds))
+    elif cv_strategy == "time" and not own_split:
         if "date" in df_sub.columns and pd.api.types.is_datetime64_any_dtype(df_sub["date"]):
             sort_pos = np.argsort(df_sub["date"].to_numpy(), kind="stable")
             X_tr = X_tr.iloc[sort_pos].reset_index(drop=True)
             y_tr = y_tr.iloc[sort_pos].reset_index(drop=True)
             if weights_vec is not None:
                 weights_vec = weights_vec[sort_pos]
-        if cv_strategy == "blocked" and len(X_tr) >= 2:
-            n_sp = max(
-                2,
-                min(
-                    int(default_cfg.get("n_splits") or default_cfg.get("cv_folds") or 5), len(X_tr)
-                ),
-            )
-            groups = np.empty(len(X_tr), dtype=np.int64)
-            for gid, blk in enumerate(np.array_split(np.arange(len(X_tr)), n_sp)):
-                groups[blk] = gid
-            automl_kwargs.update(
-                {"split_type": "group", "eval_method": "cv", "n_splits": n_sp, "groups": groups}
-            )
-        elif cv_strategy == "time":
-            automl_kwargs["split_type"] = "time"
+        automl_kwargs["split_type"] = "time"
     if weights_vec is not None:
         automl_kwargs["sample_weight"] = weights_vec
 

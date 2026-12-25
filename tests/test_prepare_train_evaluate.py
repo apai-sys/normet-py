@@ -21,7 +21,7 @@ from normet.analysis.verification import (
     pit_diagnostics,
 )
 from normet.backends import backend_registry
-from normet.backends.flaml_backend import train_flaml
+from normet.backends.flaml_backend import load_flaml, train_flaml
 from normet.backends.lgb_backend import LgbModel, train_lgb
 from normet.core.exceptions import DataError
 from normet.model.io import load_model, load_model_metadata, save_model
@@ -628,10 +628,10 @@ def test_flaml_backend_cv_strategy_and_sample_weight(monkeypatch: pytest.MonkeyP
     )
     assert len(recorded_calls) == 1
     call = recorded_calls[0]
-    assert call["split_type"] == "group"
-    assert len(call["groups"]) == len(df)
-    assert len(np.unique(call["groups"])) == 3
-    assert np.all(np.diff(call["groups"]) >= 0)
+    assert call["eval_method"] == "cv" and call["split_type"].get_n_splits() == 3
+    folds = list(call["split_type"].split(call["X_train"]))
+    np.testing.assert_array_equal(np.concatenate([te for _, te in folds]), np.arange(len(df)))
+    assert folds[0][0].min() - folds[0][1].max() - 1 == 5  # a quarter of a 20-hour fold
     assert np.allclose(call["sample_weight"], w)
 
     recorded_calls.clear()
@@ -642,8 +642,37 @@ def test_flaml_backend_cv_strategy_and_sample_weight(monkeypatch: pytest.MonkeyP
         model_config={"cv_strategy": "time", "cv_folds": 3, "time_budget": 1},
     )
     assert recorded_calls[0]["split_type"] == "time"
-    assert "groups" not in recorded_calls[0]
     assert "sample_weight" not in recorded_calls[0]
+
+    def split_type(frame: pd.DataFrame, **config: Any) -> Any:
+        recorded_calls.clear()
+        train_flaml(frame, target="value", covariates=["ws", "temp"], model_config=config)
+        return recorded_calls[0].get("split_type")
+
+    # Blocks are the default where the rows carry dates; FLAML decides otherwise.
+    assert split_type(df).get_n_splits() == 5
+    assert split_type(df, cv_embargo=0, cv_folds=4).folds[0][0].min() == 15
+    assert split_type(df.drop(columns="date")) is None
+    assert split_type(df, cv_strategy="random") is None
+    assert split_type(df, eval_method="holdout") is None
+    assert split_type(df, groups=np.arange(len(df)) % 3) is None
+    assert split_type(df, split_type="uniform") == "uniform"
+
+
+def test_flaml_scores_its_trials_on_the_rows_of_each_block(tmp_path: Path) -> None:
+    """Rows keep their target when the frame is unordered and holds test rows between."""
+    pytest.importorskip("flaml")
+    df = _make_hourly_df(600).assign(value=lambda d: 5.0 * d["ws"])
+    df["set"] = np.where(np.arange(len(df)) % 4, "training", "testing")
+    df = df.sample(frac=1.0, random_state=0)
+    model = train_flaml(
+        df,
+        covariates=["ws", "temp"],
+        model_config={"max_iter": 4, "save_model": True, "path": str(tmp_path)},
+    )
+    assert model.best_loss < 0.2  # 1 - r2 over the blocks
+    again = load_flaml(str(tmp_path))
+    np.testing.assert_allclose(again.predict(df[["ws", "temp"]]), model.predict(df[["ws", "temp"]]))
 
 
 def test_build_model_forwarding_weight_alignment_and_train_cache_keys(tmp_path: Path) -> None:
