@@ -31,7 +31,18 @@ def _metrics(r: pd.DataFrame, cutoff: pd.Timestamp) -> dict[str, float]:
     fin = np.isfinite(eff) & np.isfinite(syn)
     pre_m = np.asarray(idx < cutoff) & fin
     post_m = np.asarray(idx >= cutoff) & fin
-    pre_rmse = float(np.sqrt(np.mean(eff[pre_m] ** 2))) if bool(pre_m.any()) else float("nan")
+    pre_eff = eff[pre_m]
+    if "effect_holdout" in r.columns:
+        held = r["effect_holdout"].to_numpy(dtype=float)
+        obs_ok = (
+            np.isfinite(r["observed"].to_numpy(dtype=float))
+            if "observed" in r.columns
+            else np.ones(len(r), dtype=bool)
+        )
+        held_m = np.asarray(idx < cutoff) & np.isfinite(held) & obs_ok
+        if bool(held_m.any()):
+            pre_eff = held[held_m]
+    pre_rmse = float(np.sqrt(np.mean(pre_eff**2))) if pre_eff.size else float("nan")
     post_rmse = float(np.sqrt(np.mean(eff[post_m] ** 2))) if bool(post_m.any()) else float("nan")
     syn_post = float(np.mean(syn[post_m])) if bool(post_m.any()) else float("nan")
     att = float(np.mean(eff[post_m])) if bool(post_m.any()) else float("nan")
@@ -62,10 +73,15 @@ def compare_scm_estimators(
     """Fit several SCM estimators and tabulate pre-fit error, ATT and RMSPE ratio.
 
     ``estimators`` items are a backend name or ``(backend, kwargs)``; the default is
-    the four canonical panel estimators ``ascm``, ``sdid``, ``mcnnm`` and ``did``. With
-    ``backdate`` (an earlier date), each estimator is refitted on the pre-cutoff panel
-    alone with that date as a placebo cutoff and ``backdate_att`` / ``backdate_rmse``
-    are added. Failed estimators are logged and reported with ``error`` set.
+    the four canonical panel estimators ``ascm``, ``sdid``, ``mcnnm`` and ``did``.
+    When an estimator returns held-out pre-period errors in an ``effect_holdout``
+    column (e.g. ``("mcnnm", {"pre_holdout": True})``), ``pre_rmse`` and
+    ``rmspe_ratio`` are computed from those held-out residuals rather than the
+    in-sample pre-period fit (falling back to ``effect`` if no finite held-out
+    residuals are available). With ``backdate`` (an earlier date), each estimator
+    is refitted on the pre-cutoff panel alone with that date as a placebo cutoff
+    and ``backdate_att`` / ``backdate_rmse`` are added. Failed estimators are
+    logged and reported with ``error`` set.
     """
     specs: list[tuple[str, dict[str, Any]]] = (
         list(_DEFAULT_ESTIMATORS)
@@ -92,6 +108,7 @@ def compare_scm_estimators(
             if backdate is not None:
                 bd = pd.to_datetime(backdate)
                 pre_df = df[pd.to_datetime(df[date_col]) < cutoff]
+                kw_bd = {k: v for k, v in kw.items() if k != "pre_holdout"}
                 rb = run_scm(
                     df=pre_df,
                     date_col=date_col,
@@ -101,7 +118,7 @@ def compare_scm_estimators(
                     cutoff_date=backdate,
                     donors=donors,
                     scm_backend=backend,
-                    **kw,
+                    **kw_bd,
                 )
                 post_b = rb.loc[pd.DatetimeIndex(rb.index) >= bd, "effect"].to_numpy(dtype=float)
                 post_b_fin = post_b[np.isfinite(post_b)]

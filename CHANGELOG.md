@@ -157,6 +157,22 @@ These have no deprecation period: before 1.0 the public API may change in any re
 
 ### Fixed
 
+- **SCM pre-period summaries and placebo screening now read `effect_holdout` when present.**
+  `compare_scm_estimators`, `scm_diagnostics` (and `donut_hole_sensitivity`), `placebo_in_space`
+  (`max_pre_mspe_ratio`), `rmspe_ratio_test`, and `run_scm_staggered` (`pre_r2`) used to score
+  only in-sample `effect`, so passing `("mcnnm", {"pre_holdout": True})` produced identical
+  `pre_rmse`, `rmspe_ratio`, and `pre_r2` to `pre_holdout=False` (on bundled MY1 observed NO₂:
+  in-sample `pre_rmse = 0.95` / `rmspe_ratio = 21.7` vs held-out `8.58` / `2.39`).
+  - `compare_scm_estimators` keeps its default `pre_holdout=False` for `mcnnm`, uses paired
+    finite `effect_holdout` whenever returned (falling back to `effect` if all-NaN), and strips
+    `pre_holdout` from `backdate` refits.
+  - `placebo_in_space` returns held-out donor series separately under `placebo_holdout` (keeping
+    each `placebos[u]` single-column) and both `max_pre_mspe_ratio` and `rmspe_ratio_test`
+    switch to held-out pre-period errors only symmetrically across treated and donors to preserve
+    permutation exchangeability; `placebo_in_time` and `run_scm_staggered` strip `pre_holdout`
+    from placebo refits.
+  - `run_scm_staggered` now applies a finite paired mask when computing `pre_r2` so a single
+    missing pre-period observation no longer turns `pre_r2` to `NaN`.
 - **An ICN quantile no longer depends on which others were requested.** Each draw's predictive law
   was rebuilt from the requested levels alone, so `q900` differed between a run asking for three
   quantiles and one asking for five, as `do_all` and the GUI do. Every draw is now described at

@@ -75,7 +75,14 @@ def placebo_in_space(
     n_cores: int | None = None,
     **kwargs: Any,
 ) -> dict:
-    """Abadie placebo-in-space permutation test with optional ``max_pre_mspe_ratio`` screening."""
+    """Abadie placebo-in-space permutation test with optional ``max_pre_mspe_ratio`` screening.
+
+    When the backend emits held-out pre-period residuals (``effect_holdout``, e.g.
+    ``scm_backend="mcnnm"`` with ``pre_holdout=True``), those donor series are
+    returned separately under ``placebo_holdout`` (keeping each ``placebos[u]``
+    entry single-column) and used symmetrically for ``max_pre_mspe_ratio``
+    screening and downstream :func:`rmspe_ratio_test`.
+    """
     if max_pre_mspe_ratio is not None and float(max_pre_mspe_ratio) <= 0.0:
         raise ValueError(f"max_pre_mspe_ratio must be positive, got {max_pre_mspe_ratio}")
     cutoff_ts = pd.to_datetime(cutoff_date)
@@ -123,7 +130,7 @@ def placebo_in_space(
         log.warning("No donor units available for placebo-in-space.")
         return _empty_result([], {})
 
-    def _one_donor_placebo(u: str) -> tuple[str, pd.DataFrame] | None:
+    def _one_donor_placebo(u: str) -> tuple[str, pd.DataFrame, pd.Series | None] | None:
         try:
             syn_u = run_scm(
                 df=df,
@@ -136,28 +143,58 @@ def placebo_in_space(
                 scm_backend=scm_backend,
                 **run_kw,
             )
-            return u, syn_u[["effect"]].rename(columns={"effect": u})
+            held_u = (
+                syn_u["effect_holdout"].rename(u) if "effect_holdout" in syn_u.columns else None
+            )
+            return u, syn_u[["effect"]].rename(columns={"effect": u}), held_u
         except Exception as e:
             log.warning("Placebo failed for unit %s: %s", u, e)
             return None
 
     results = _parallel_map(_one_donor_placebo, donor_pool, n_cores, serial=is_chronos)
-    placebo_effects: dict[str, pd.DataFrame] = {
-        u: eff for r in results if r is not None for u, eff in [r]
-    }
+    placebo_effects: dict[str, pd.DataFrame] = {}
+    placebo_holdouts: dict[str, pd.Series] = {}
+    for r in results:
+        if r is None:
+            continue
+        u, eff, held_u = r
+        placebo_effects[u] = eff
+        if held_u is not None:
+            placebo_holdouts[u] = held_u
 
     dropped_placebos: list[str] = []
     pre_mspe_ratios: dict[str, float] = {}
     if max_pre_mspe_ratio is not None and placebo_effects:
         pre_mask = df_true.index.to_series() < cutoff_ts
+        use_holdout_mspe = False
         tr_pre = df_true.loc[pre_mask, "effect"].to_numpy(dtype=float)
+        if "effect_holdout" in df_true.columns and len(placebo_holdouts) == len(placebo_effects):
+            tr_ho = df_true.loc[pre_mask, "effect_holdout"].to_numpy(dtype=float)
+            tr_ho = tr_ho[np.isfinite(tr_ho)]
+            any_plc_ho = any(
+                np.isfinite(
+                    placebo_holdouts[u].reindex(df_true.index).loc[pre_mask].to_numpy(dtype=float)
+                ).any()
+                for u in placebo_effects
+            )
+            if tr_ho.size > 0 and any_plc_ho:
+                tr_pre = tr_ho
+                use_holdout_mspe = True
         tr_pre = tr_pre[np.isfinite(tr_pre)]
         treated_mspe = float(np.mean(tr_pre**2)) if tr_pre.size else float("nan")
         if np.isfinite(treated_mspe):
             kept: dict[str, pd.DataFrame] = {}
             thr = float(max_pre_mspe_ratio)
             for u, eff_df in placebo_effects.items():
-                u_pre = eff_df.reindex(df_true.index).loc[pre_mask, u].to_numpy(dtype=float)
+                if use_holdout_mspe:
+                    u_pre = (
+                        placebo_holdouts[u]
+                        .reindex(df_true.index)
+                        .loc[pre_mask]
+                        .to_numpy(dtype=float)
+                    )
+                else:
+                    u_pre = eff_df.reindex(df_true.index).loc[pre_mask, u].to_numpy(dtype=float)
                 u_pre = u_pre[np.isfinite(u_pre)]
                 u_mspe = float(np.mean(u_pre**2)) if u_pre.size else float("nan")
                 if not np.isfinite(u_mspe):
@@ -180,6 +217,8 @@ def placebo_in_space(
                     dropped_placebos,
                 )
             placebo_effects = kept
+            if placebo_holdouts:
+                placebo_holdouts = {u: placebo_holdouts[u] for u in kept if u in placebo_holdouts}
         else:
             log.warning(
                 "placebo_in_space: treated pre-period MSPE unavailable; skipping max_pre_mspe_ratio screen."
@@ -227,6 +266,12 @@ def placebo_in_space(
         "p_value": p_value,
         "ref_band": ref_band,
     }
+    if (
+        "effect_holdout" in df_true.columns
+        and placebo_holdouts
+        and len(placebo_holdouts) == len(placebo_effects)
+    ):
+        res_out["placebo_holdout"] = placebo_holdouts
     if max_pre_mspe_ratio is not None:
         res_out["dropped_placebos"] = dropped_placebos
         res_out["pre_mspe_ratios"] = pd.Series(pre_mspe_ratios, name="pre_mspe_ratio")
@@ -310,6 +355,7 @@ def placebo_in_time(
 
     d_pre = d.loc[d[date_col] < cutoff_dt].copy()
     treated_dates_ts = pd.to_datetime(treated_dates.tolist())
+    plc_run_kw = {k: v for k, v in run_kw.items() if k != "pre_holdout"}
 
     def _one_placebo(pc_date: pd.Timestamp) -> tuple[pd.Timestamp, pd.DataFrame, float] | None:
         try:
@@ -322,7 +368,7 @@ def placebo_in_time(
                 cutoff_date=_format_cutoff_timestamp(pc_date),
                 donors=donors,
                 scm_backend=scm_backend,
-                **run_kw,
+                **plc_run_kw,
             )
             idx = np.where(treated_dates_ts == pc_date)[0]
             if len(idx) == 0:
