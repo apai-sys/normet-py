@@ -864,21 +864,15 @@ class AnalyseRunMixin(QMainWindow):
                 method="deweather",
             )
             return
-        estimate = (
-            self.chronos_norm_estimate.currentText()
-            if hasattr(self, "chronos_norm_estimate")
-            else "level"
-        )
         bank = self.chronos_norm_bank.text().strip() if hasattr(self, "chronos_norm_bank") else ""
         use_bank = bool(bank) and getattr(self, "_icn_bank_load", False)
         started = self.runner.submit(
-            f"ICN ({estimate}, chronos)",
+            "ICN (chronos)",
             _chronos.deweather,
             self._normalise_done,
             self._show_error,
             *args,
             method="icn",
-            estimate=estimate,
             log_transform=bool(
                 hasattr(self, "chronos_norm_log") and self.chronos_norm_log.isChecked()
             ),
@@ -921,7 +915,9 @@ class AnalyseRunMixin(QMainWindow):
         seeded = min(int(result.attrs.get("seeded_rows", 0)), len(result))
         projected = result.iloc[seeded:]
         # "Paired world-model estimate" adds the column, and then it is the one to look at.
-        series = "paired" if "paired" in result.columns else "normalised"
+        # ICN always has both: the level is the main line and the paired estimate a second one.
+        icn = "icn_diagnostics" in result.attrs
+        series = "paired" if "paired" in result.columns and not icn else "normalised"
         if all(f"paired_{c}" in result.columns for c in qcols) and series == "paired":
             qcols = [f"paired_{c}" for c in qcols]
         cycles = usable_cycles(projected.index) if len(projected) > 2 else []
@@ -943,6 +939,9 @@ class AnalyseRunMixin(QMainWindow):
                 title=f"Meteorologically normalised {S.formula(target)}",
                 ax=ax,
             )
+            if icn:
+                S.line(ax, d.index, d["paired"], color=S.SECONDARY, label="Paired (keeps events)")
+                S.legend(ax, loc="upper right", ncols=4)
             for j, cycle in enumerate(cycles):
                 axc = fig.add_subplot(gs[1, j])
                 profile_axes(axc, projected["observed"], cycle, color=S.OBSERVED, label="Observed")

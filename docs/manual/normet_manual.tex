@@ -715,7 +715,9 @@ Averaging the forecast error away this way gives a second estimate, the \emph{pa
 one: the observed value moved by the anchor's counterfactual-minus-factual response
 --- in $\log(1+x)$ space by default, which is additive near zero and a ratio at scale ---
 which keeps an emission event at its observed size instead of shrinking it with the
-weather response. The design axes:
+weather response. A result holds both, the level in the column \code{normalised} and the
+paired estimate in \code{paired}, as for the other backends: read a trend from the first and
+an event from the second. The design axes:
 \begin{description}\nosep
   \item[pool] \code{record\_pointwise} (each hour drawn independently),
         \code{record\_trajectory} (the default; a contiguous block, so the joint
@@ -1282,8 +1284,8 @@ Its pages, and what each holds (a page's first box goes untitled, the tab naming
         columns, units) and \code{regime\_conditioned} (the precursor checklist);
         \emph{Control variates} and \emph{Block resampling} (independent or markov,
         with the block length) are on the standard engine. With Chronos loaded, a
-        \emph{Chronos mode} selector (\code{deweather} or \code{icn}) adds the ICN
-        estimate (\code{level} or \code{paired}), the log-space switch, \emph{Surprise
+        \emph{Chronos mode} selector (\code{deweather} or \code{icn}) adds
+        the ICN pairing, the log-space switch, \emph{Surprise
         tau}, and a \emph{Draw bank} row with Save\dots/Load\dots{} buttons.
   \item[Decompose] Emission or meteorology; an \emph{Engine} selector (\code{standard}
         or \code{icn}, the latter for Chronos), a \emph{Pairwise interactions}
@@ -1627,11 +1629,10 @@ in-context path and varies meteorological covariates only (Chapter~\ref{ch:pdp})
 
 \emph{Chronos mode} chooses what the Normalise button runs: \code{deweather} (the
 original zero-shot marginalisation) or \code{icn} (in-context normalisation,
-Section~\ref{sec:icntheory}). With \code{icn} the page adds \emph{ICN estimate}
-(\code{level} or the event-preserving \code{paired}), a log-space checkbox,
+Section~\ref{sec:icntheory}). With \code{icn} the page adds \emph{ICN pairing}, a log-space checkbox,
 \emph{Surprise tau} and the \emph{Draw bank} row. The run uses the frozen ICN-v1
 design, with the checkpoint's context and horizon and the page's \emph{Samples} as its
-resample count. \emph{Save\ldots} writes the raw draws of the run to a gzip-compressed JSON
+resample count. The figure draws the level and the paired estimate, and the table holds both. \emph{Save\ldots} writes the raw draws of the run to a gzip-compressed JSON
 file; \emph{Load\ldots} re-aggregates a saved bank instead of running the model --- the
 CPU-only path, and the way to re-derive the series under a different surprise tau (0
 on the spinner keeps the bank's stored value).
@@ -2696,7 +2697,7 @@ normet scm ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --backend deweathere
     --covariates ws,wd,temp,blh --deweather-method dml --out scm_dw.csv
 normet cv my1.csv --target NO2 --covariates ... --n-splits 5 --out cv.csv
 normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --out dw.csv
-normet deweather site.csv --target PM2.5 --method icn --estimate paired \
+normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --method icn \
     --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
 normet normalise-ox site.csv --o3-col O3 --no2-col NO2 --no-col NO \
     --covariates t2m,blh,ws --out ox.csv
@@ -2722,7 +2723,7 @@ option on the command line overrides the file. \code{--run-path} also saves a
 Command & Does \\
 \midrule
 \code{do-all} & prepare, train and normalise; \code{--normalise-method dml}, \code{--control-variates}, \code{--block-mode markov} \\
-\code{deweather} & zero-shot Chronos de-weathering; \code{--method icn}, \code{--estimate}, \code{--surprise-tau}, \code{--save-bank}/\code{--bank} \\
+\code{deweather} & zero-shot Chronos de-weathering; \code{--method icn}, \code{--surprise-tau}, \code{--save-bank}/\code{--bank} \\
 \code{normalise-ox}, \code{normalise-regime} & conserved O\textsubscript{x} and precursor-regime de-weathering \\
 \code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & emission/met, in-context group Shapley, and second-order interaction decompositions \\
 \code{scm} & synthetic control; backends \code{ascm}, \code{sdid}, \code{did}, \code{mcnnm}, \code{robust}, \code{deweathered}, \code{transport}, \code{chronos} \\

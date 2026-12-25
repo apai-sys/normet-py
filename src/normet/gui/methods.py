@@ -363,13 +363,10 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         args = call.get("args") or []
         n, method = (args[4] if len(args) > 4 else None), (call.get("method") or "deweather")
         if method == "icn":
-            est, met = (
-                call.get("estimate") or "level",
-                [str(m) for m in (args[2] if len(args) > 2 else [])],
-            )
+            met = [str(m) for m in (args[2] if len(args) > 2 else [])]
             say(
-                f"归一化序列来自 Chronos 的上下文内归一化（ICN，{est} 估计）：{_names(met, 'zh')} 在仅干预未来的设计下以 {n} 次共享随机数抽样重采样。",
-                f"The normalised series came from Chronos in-context normalisation (ICN, {est} estimate): {_names(met, 'en')} were resampled with {n} common-random-number draws under a future-only intervention.",
+                f"归一化序列来自 Chronos 的上下文内归一化（ICN）：{_names(met, 'zh')} 在仅干预未来的设计下以 {n} 次共享随机数抽样重采样；paired 列把观测值按同一天气响应移动，保留事件。",
+                f"The normalised series came from Chronos in-context normalisation (ICN): {_names(met, 'en')} were resampled with {n} common-random-number draws under a future-only intervention. The paired column moves each observation by the same weather response, which keeps events.",
             )
         else:
             say(

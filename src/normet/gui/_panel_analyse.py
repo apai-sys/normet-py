@@ -291,10 +291,6 @@ class AnalysePanelMixin(Qw.QMainWindow):
             on_change=self._chronos_norm_method_changed,
             tip="icn: future-only In-Context Normalisation (ICN, recommended default, no target leakage).\ndeweather: legacy rolling Chronos covariate resampling.",
         )
-        self.chronos_norm_estimate = make_combo(
-            ("level", "paired"),
-            tip="For ICN: counterfactual 'level' or event-preserving 'paired'.",
-        )
         self.chronos_norm_pairing = make_combo(
             ("auto", "additive", "ratio", "log_ratio", "rank"),
             tip="For ICN: how each anchor's factual and counterfactual are paired.\nauto: from the data; additive: level; ratio: multiplicative;\nlog_ratio: ratio in log1p space; rank: move the observed value\nthrough the anchor's quantile fan (keeps a multiplicative shock\nwithout clipping).",
@@ -340,7 +336,6 @@ class AnalysePanelMixin(Qw.QMainWindow):
         _add_rows(
             cn_f,
             ("Chronos mode", self.chronos_norm_method),
-            ("ICN estimate", self.chronos_norm_estimate),
             ("ICN pairing", self.chronos_norm_pairing),
             ("ICN point", self.chronos_norm_point),
             self.chronos_norm_log,
@@ -371,7 +366,6 @@ class AnalysePanelMixin(Qw.QMainWindow):
     def _chronos_norm_method_changed(self, method: str) -> None:
         on = method == "icn"
         for w in (
-            self.chronos_norm_estimate,
             self.chronos_norm_pairing,
             self.chronos_norm_point,
             self.chronos_norm_debias,

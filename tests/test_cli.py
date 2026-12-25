@@ -896,7 +896,7 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     runner = CliRunner()
     help_out = runner.invoke(_build_cli(), ["deweather", "--help"]).output
     assert "--method" in help_out
-    assert "--estimate" in help_out
+    assert "--estimate" not in help_out
     assert "--pairing" in help_out
     assert "--point-estimate" in help_out
     assert "--debias" in help_out
@@ -964,8 +964,6 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
             "3",
             "--method",
             "icn",
-            "--estimate",
-            "paired",
             "--log-transform",
             "--pairing",
             "ratio",
@@ -991,8 +989,18 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     assert "hour_sin" in cols and "doy_cos" in cols
     assert qs == (0.1, 0.5, 0.9)
     saved = pd.read_csv(out_csv)
-    assert list(saved.columns) == ["date", "observed", "normalised", "q100", "q500", "q900"]
-    assert (saved["normalised"] == 15.0).all()
+    qs = ["q100", "q500", "q900"]
+    paired_qs = [f"paired_{q}" for q in qs]
+    assert list(saved.columns) == ["date", "observed", "normalised", *qs, "paired", *paired_qs]
+    assert (saved["normalised"] == 12.0).all() and (saved["paired"] == 15.0).all()
+    assert (saved["q900"] == 14.0).all() and (saved["paired_q900"] == 17.0).all()
+
+    config = tmp_path / "old.yml"
+    config.write_text("estimate: paired\n")
+    common = ["deweather", str(src), "--target", "PM2.5", "--met-vars", "t2m", "--out", "x.csv"]
+    for old in (["--estimate", "paired"], ["--config", str(config)]):
+        gone = runner.invoke(_build_cli(), [*common, *old])
+        assert gone.exit_code == 2 and "`paired`" in gone.output
 
     bad = runner.invoke(
         _build_cli(),

@@ -128,7 +128,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var resampleOverrides: [String: Bool] = [:]; var poolSource = "record"; var poolPath: String?; var poolTable: TableSummary?
     var decomposeMethod = "emission"; var decomposeAttribution = "auto"; var decomposeGroups = ""; var decomposeInteractions = false
     var decomposePermutations = 0; var decomposeEngine = "automl"; var decomposeEstimate = "level"
-    var chronosMode = "deweather"; var chronosEstimate = "level"; var chronosPairing = "auto"; var chronosPointEstimate = "median"
+    var chronosMode = "deweather"; var chronosPairing = "auto"; var chronosPointEstimate = "median"
     var chronosDebiasResidual = false; var chronosLogTransform = false; var chronosGateSurprise = false; var chronosSurpriseTau: Double = 1.0
     var chronosDraws = 8; var chronosDevice = "auto"; var chronosContextLength = 0; var chronosPredictionLength = 0; var chronosQuantiles = ""
     var chronosSaveBank = false; var chronosBankPath: String?; var chronosModelPath: String?
@@ -786,7 +786,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             let fit = fitSettings
             var cmd = ["deweather", path, "--target", fit.target, "--met-vars", resampleList.joined(separator: ","), "--method", chronosMode] + tableDateOptions
             if chronosMode == "icn" {
-                cmd += ["--estimate", chronosEstimate]; cmd.flag("--log-transform", chronosLogTransform)
+                cmd.flag("--log-transform", chronosLogTransform)
                 cmd.add("--pairing", chronosPairing, unless: "auto"); cmd.add("--point-estimate", chronosPointEstimate, unless: "median")
                 cmd.flag("--debias", chronosDebiasResidual)
                 if chronosGateSurprise { cmd += ["--surprise-tau", String(max(0.05, chronosSurpriseTau))] }
@@ -798,7 +798,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             }
             cmd += chronosDeviceAndModelOptions + ["--seed", String(fit.split.seed), "--out", "normalised.csv"]
             return (cmd, NormaliseRecord(engine: engine, fit: fit, modelRun: nil, samples: chronosDraws, variables: resampleList, pool: nil,
-                                         chronosMethod: chronosMode, chronosEstimate: chronosMode == "icn" ? chronosEstimate : nil))
+                                         chronosMethod: chronosMode))
         }
         let selfFitting = engine == "dml" || engine == "crossfit"
         let fit: FitSettings; var cmd: [String]
@@ -2233,7 +2233,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         } else if engine == "chronos" {
             let method = normalisation?.chronosMethod ?? chronosMode, drawn = normalisation?.samples ?? chronosDraws
             step["args"] = .array([.null, .null, .array(vars.map { .string($0) }), .null, .int(drawn)]); step["method"] = .string(method); step["n_samples"] = .int(drawn)
-            step.put("estimate", normalisation?.chronosEstimate ?? (method == "icn" ? chronosEstimate : nil)); ran["deweather"] = .object(step)
+            ran["deweather"] = .object(step)
             ran["load_estimator"] = .object(["backend": .string("chronos"), "args": .array([.null, .string(fit.target), .array(fit.covariates.map { .string($0) }), .array(vars.map { .string($0) }), .string(chronosDevice)])])
         } else {
             let nv = normalisation?.variables ?? (resampleList.isEmpty ? fit.covariates : resampleList)

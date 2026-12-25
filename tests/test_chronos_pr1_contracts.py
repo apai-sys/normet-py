@@ -128,45 +128,41 @@ def test_do_all_entrypoints_agree_on_external_pool_and_estimate() -> None:
     )
     est = ChronosEstimator(met_covariates=["ws"], context_length=48, device="cpu")
 
-    frames: dict[tuple[str, str], pd.DataFrame] = {}
+    frames: dict[str, pd.DataFrame] = {}
     for mode in ("chronos_mode", "model_config"):
-        for estimate in ("level", "paired"):
-            cfg: dict[str, Any] = {
-                "estimator": est,
-                "pipeline": _EchoWeather(),
-                "icn_design": design,
-                "estimate": estimate,
-            }
-            if mode == "model_config":
-                cfg["method"] = "icn"
-            out, _, _ = nm.do_all(
-                df,
-                "value",
-                backend="chronos",
-                covariates=["ws"],
-                n_samples=2,
-                chronos_mode="icn" if mode == "chronos_mode" else None,
-                model_config=cfg,
-                resample_df=other,
-                verbose=False,
-            )
-            frames[(mode, estimate)] = out
+        cfg: dict[str, Any] = {
+            "estimator": est,
+            "pipeline": _EchoWeather(),
+            "icn_design": design,
+        }
+        if mode == "model_config":
+            cfg["method"] = "icn"
+        frames[mode], _, _ = nm.do_all(
+            df,
+            "value",
+            backend="chronos",
+            covariates=["ws"],
+            n_samples=2,
+            chronos_mode="icn" if mode == "chronos_mode" else None,
+            model_config=cfg,
+            resample_df=other,
+            verbose=False,
+        )
 
-    for estimate, exp_first, exp_mean in (("level", 8.0, 8.0), ("paired", 54.0, 89.5)):
-        a = frames[("chronos_mode", estimate)]
-        b = frames[("model_config", estimate)]
-        pd.testing.assert_frame_equal(a, b)
-        assert float(a["normalised"].dropna().iloc[0]) == pytest.approx(exp_first)
-        assert float(a["normalised"].mean()) == pytest.approx(exp_mean)
-        assert int(a["normalised"].count()) == 72
-        assert "factual" in a.columns
-        assert float(a["factual"].dropna().iloc[0]) == pytest.approx(2.0)
-        spec = a.attrs["chronos_run_spec"]
-        assert spec["method"] == "icn"
-        assert spec["estimate"] == estimate
-        assert spec["pool"]["source"] == "external_frame"
-        assert spec["diagnostics"]["n_anchors"] == 6
-        assert spec["diagnostics"]["covered_hours"] == 72
+    out = frames["chronos_mode"]
+    pd.testing.assert_frame_equal(out, frames["model_config"])
+    for column, exp_first, exp_mean in (("normalised", 8.0, 8.0), ("paired", 54.0, 89.5)):
+        assert float(out[column].dropna().iloc[0]) == pytest.approx(exp_first)
+        assert float(out[column].mean()) == pytest.approx(exp_mean)
+        assert int(out[column].count()) == 72
+    assert float(out["factual"].dropna().iloc[0]) == pytest.approx(2.0)
+    np.testing.assert_allclose(out["normalised"], out["observed"] - out["weather_effect"])
+    spec = out.attrs["chronos_run_spec"]
+    assert spec["method"] == "icn"
+    assert "estimate" not in spec
+    assert spec["pool"]["source"] == "external_frame"
+    assert spec["diagnostics"]["n_anchors"] == 6
+    assert spec["diagnostics"]["covered_hours"] == 72
 
 
 def test_do_all_and_do_all_multisite_agree_via_chronos_run_spec() -> None:
@@ -199,7 +195,6 @@ def test_do_all_and_do_all_multisite_agree_via_chronos_run_spec() -> None:
             "estimator": est,
             "pipeline": _EchoWeather(),
             "icn_design": design,
-            "estimate": "paired",
         },
         verbose=False,
     )
@@ -217,7 +212,6 @@ def test_do_all_and_do_all_multisite_agree_via_chronos_run_spec() -> None:
             "estimator": est,
             "pipeline": _EchoWeather(),
             "icn_design": design,
-            "estimate": "paired",
             "cross_learning": False,
         },
     )
@@ -247,20 +241,11 @@ def test_run_spec_rejects_conflicting_options_and_enforces_task_modes() -> None:
             model_config={"pool": pool_df},
         )
 
-    with pytest.raises(ConfigError, match="Conflicting Chronos estimate"):
-        resolve_chronos_run_spec(
-            method="icn",
-            estimate="level",
-            model_config={"estimate": "paired"},
-            covariates=["ws"],
-        )
-
-    with pytest.raises(ConfigError, match="requires method='icn'"):
-        resolve_chronos_run_spec(
-            method="deweather",
-            estimate="paired",
-            covariates=["ws"],
-        )
+    for method in ("icn", "deweather"):
+        with pytest.raises(ConfigError, match="event-preserving estimate in `paired`"):
+            resolve_chronos_run_spec(
+                method=method, model_config={"estimate": "paired"}, covariates=["ws"]
+            )
 
     with pytest.raises(ConfigError, match="Conflicting log_transform"):
         resolve_chronos_run_spec(
@@ -934,8 +919,6 @@ def test_draw_bank_and_cli_deweather_write_verifiable_manifests(
         "2",
         "--method",
         "icn",
-        "--estimate",
-        "paired",
         "--direction",
         "forward",
         "--gap-h",
@@ -953,7 +936,6 @@ def test_draw_bank_and_cli_deweather_write_verifiable_manifests(
     assert table_meta["integrity_verified"] is True
     spec_m = table_meta["chronos_run_spec"]
     assert spec_m["method"] == "icn"
-    assert spec_m["estimate"] == "paired"
     assert spec_m["direction"] == "forward"
     assert spec_m["pool"]["source"] == "external_frame"
     assert spec_m["design"]["gap_h"] == 2
@@ -1002,7 +984,10 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
         )[-1],
     )
 
-    # 1. Python do_all (ICN, paired, seed=0)
+    # The quantiles are read off the levels asked for, so every entry point asks for the GUI's.
+    levels = list(gui_chronos.QUANTILES)
+
+    # 1. Python do_all (ICN, seed=0)
     py_out, est, df_prep = nm.do_all(
         df,
         target="value",
@@ -1012,14 +997,17 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
         variables_resample=["ws"],
         n_samples=2,
         seed=0,
+        return_quantiles=levels,
         model_config={
             "context_length": 24,
             "prediction_length": 12,
-            "estimate": "paired",
             "device": "cpu",
         },
         verbose=False,
     )
+
+    both = ["normalised", "paired", "q100", "q900", "paired_q100", "paired_q900"]
+    assert not np.allclose(py_out["normalised"], py_out["paired"], equal_nan=True)
 
     # 2. GUI _chronos.deweather (seed=0, block_h=prediction_length=12, stride=6)
     gui_out = gui_chronos.deweather(
@@ -1029,16 +1017,15 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
         with_quantiles=True,
         n_samples=2,
         method="icn",
-        estimate="paired",
     )
-    np.testing.assert_allclose(
-        gui_out["normalised"].to_numpy(dtype=float),
-        py_out["normalised"].to_numpy(dtype=float),
-        rtol=1e-12,
-        atol=1e-12,
-        equal_nan=True,
-    )
-    assert gui_out.attrs["chronos_run_spec"]["estimate"] == "paired"
+    for column in both:
+        np.testing.assert_allclose(
+            gui_out[column].to_numpy(dtype=float),
+            py_out[column].to_numpy(dtype=float),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
 
     # 3. CLI deweather (same seed=0, context=24, prediction_length=12, n_samples=2)
     cli_res = CliRunner().invoke(
@@ -1058,8 +1045,8 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
             "2",
             "--method",
             "icn",
-            "--estimate",
-            "paired",
+            "--quantiles",
+            ",".join(map(str, levels)),
             "--seed",
             "0",
             "--out",
@@ -1068,13 +1055,14 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
     )
     assert cli_res.exit_code == 0, cli_res.output
     cli_df = pd.read_csv(out_csv)
-    np.testing.assert_allclose(
-        cli_df["normalised"].to_numpy(dtype=float),
-        py_out["normalised"].to_numpy(dtype=float),
-        rtol=1e-10,
-        atol=1e-10,
-        equal_nan=True,
-    )
+    for column in both:
+        np.testing.assert_allclose(
+            cli_df[column].to_numpy(dtype=float),
+            py_out[column].to_numpy(dtype=float),
+            rtol=1e-10,
+            atol=1e-10,
+            equal_nan=True,
+        )
 
     # 4. decompose(..., backend="chronos") resolves through ChronosRunSpec & catches conflicts
     with pytest.raises(ConfigError, match="requires method='icn'"):

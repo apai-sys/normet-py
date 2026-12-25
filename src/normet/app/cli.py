@@ -1443,7 +1443,8 @@ def _build_cli() -> Any:
         "deweather",
         "--target~ --met-vars~ --date-col --n-samples:int --quantiles --resample-data:ex",
         OPT_CHRONOS,
-        "--method:ch=deweather|icn --estimate:ch=level|paired --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-horizon:int --placebo-out:out --placebo-plot:out --seed:int",
+        "--method:ch=deweather|icn --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-horizon:int --placebo-out:out --placebo-plot:out --seed:int",
+        click.option("--estimate", hidden=True),  # removed: says where the paired estimate is
         OPT_OUT_CFG,
     )
     def deweather_cmd(input: Path, **opts: Any) -> None:
@@ -1454,19 +1455,19 @@ def _build_cli() -> Any:
             ChronosRunner,
             resolve_chronos_run_spec,
         )
+        from ..foundation.run_spec import ESTIMATE_REMOVED
 
         cfg = _cfg_from_opts(opts)
-        df, method, estimate, log_tf = (
+        if cfg.get("estimate") is not None:
+            raise click.BadParameter(ESTIMATE_REMOVED)
+        df, method, log_tf = (
             _load_table(input),
             cfg.get("method") or "icn",
-            cfg.get("estimate") or "level",
             bool(cfg.get("log_transform")),
         )
         include_factual = bool(cfg.get("include_factual"))
         if method not in ("deweather", "icn"):
             raise click.BadParameter(f"method must be 'deweather' or 'icn', got {method!r}")
-        if estimate not in ("level", "paired"):
-            raise click.BadParameter(f"estimate must be 'level' or 'paired', got {estimate!r}")
         if log_tf and method != "icn":
             raise click.BadParameter("--log-transform requires --method icn")
         pairing, point_est, debias = (
@@ -1539,11 +1540,7 @@ def _build_cli() -> Any:
                     met_cols=met,
                     seed=_cfg_int(cfg, "seed", _SEED),
                 )
-            out_bank = (
-                icn_res.to_normet_frame(estimate=estimate, include_factual=True)
-                if include_factual
-                else icn_res.to_normet_frame(estimate=estimate)
-            )
+            out_bank = icn_res.to_normet_frame(include_factual=include_factual)
             import datetime as _dt
 
             from ..utils.cache import dependency_versions
@@ -1562,16 +1559,13 @@ def _build_cli() -> Any:
                 "chronos_run_spec": {
                     "spec_version": 1,
                     "method": "icn",
-                    "estimate": estimate,
                     "from_draw_bank": True,
                     "design": dict(bank_design.__dict__) if bank_design is not None else {},
                     "diagnostics": getattr(icn_res, "diagnostics", {}),
                 },
             }
             _save_table(out_bank.reset_index(), Path(cfg["out_path"]), metadata=bank_meta)
-            click.echo(
-                f"[deweather] re-aggregated bank {bank_path} ({estimate}); wrote {cfg['out_path']}"
-            )
+            click.echo(f"[deweather] re-aggregated bank {bank_path}; wrote {cfg['out_path']}")
             return
         target = _require_option(cfg, "target", "--target")
         if not (met := _split_csv(cfg.get("met_vars"))):
@@ -1614,7 +1608,6 @@ def _build_cli() -> Any:
             spec, runtime = resolve_chronos_run_spec(
                 method=method,
                 task_mode=cfg.get("task_mode"),
-                estimate=estimate,
                 model_config=mcfg,
                 covariates=met,
                 variables_resample=met,
@@ -1713,9 +1706,9 @@ def _build_cli() -> Any:
                     f"placebo_p={f'{placebo_p:.4f}' if placebo_p == placebo_p else 'n/a'}; "
                     f"wrote {cert_path}"
                 )
-            out = icn_res.to_normet_frame(estimate=spec.estimate, include_factual=include_factual)
+            out = icn_res.to_normet_frame(include_factual=include_factual)
             click.echo(
-                f"[deweather] ICN ({spec.estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
+                f"[deweather] ICN: {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
             )
             if len(tail := out.dropna(subset=["normalised", "observed"])):
                 click.echo(

@@ -157,6 +157,34 @@ def test_decomposition_splits_the_weather_between_its_variables(mode: str) -> No
         assert np.corrcoef(out[name], record.set_index("date").loc[out.index, name])[0, 1] > 0.8
 
 
+@pytest.mark.parametrize(("estimate", "column"), [("level", "normalised"), ("paired", "paired")])
+def test_decomposition_attributes_the_estimate_it_is_asked_for(estimate: str, column: str) -> None:
+    options = _decompose_options(estimate=estimate)
+    record = _record().assign(ws=lambda d: d["ws"].interpolate())
+    parts = nm.decompose(df=record, model=_estimator(), **options)
+    whole, _, _ = nm.do_all(
+        record,
+        "value",
+        backend="chronos",
+        covariates=MET,
+        n_samples=2,
+        model_config={"estimator": _estimator(), "method": "icn", "block_h": 12, "stride": 12},
+    )
+    np.testing.assert_allclose(parts["emi_total"], whole[column], rtol=1e-9)
+    assert not np.allclose(whole["normalised"], whole["paired"], equal_nan=True)
+
+
+def test_estimate_is_an_option_of_the_decomposition_only() -> None:
+    options = _options("icn")
+    options["model_config"]["estimate"] = "paired"
+    with pytest.raises(ConfigError, match="`paired`"):
+        nm.do_all(_record(), "value", **options)
+    with pytest.raises(ConfigError, match="`paired`"):
+        nm.do_all_multisite(_sites(), "site", "value", **options)
+    with pytest.raises(ConfigError, match="'level' or 'paired'"):
+        nm.decompose(df=_record(), model=_estimator(), **_decompose_options(estimate="both"))
+
+
 def test_a_weather_pool_keeps_its_gaps() -> None:
     """Two seasons must not become neighbours: a block of weather would run across the join."""
     pool = _record(3)
@@ -215,4 +243,5 @@ def test_the_command_line_runs_icn_as_do_all_does(
         resample_df=pd.read_csv(tmp_path / "pool.csv", parse_dates=["date"]),
         model_config={"context_length": 48, "prediction_length": 12, "device": "cpu"},
     )
-    np.testing.assert_allclose(written["normalised"], single["normalised"], rtol=1e-9)
+    for column in ("normalised", "paired", "q100", "paired_q900"):
+        np.testing.assert_allclose(written[column], single[column], rtol=1e-9)

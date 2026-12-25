@@ -369,7 +369,6 @@ def test_do_all_multisite_chronos_single_checkpoint_deweather_and_icn(monkeypatc
         return_models=True,
         model_config={
             "method": "icn",
-            "estimate": "paired",
             "context_length": 24,
             "prediction_length": 12,
             "cross_learning": True,

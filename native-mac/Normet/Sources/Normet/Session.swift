@@ -15,7 +15,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var simexExtrap = "quadratic", simexReplicates = 8, simexErrorAutocorr = 0.0, decomposeMethod = "emission"
     var decomposeAttribution = "auto", decomposeGroups = "", decomposeInteractions = false
     var decomposeEngine = "automl", decomposeEstimate = "level", chronosMode = "deweather"
-    var chronosEstimate = "level", chronosLogTransform = false, chronosPairing = "auto"
+    var chronosLogTransform = false, chronosPairing = "auto"
     var chronosPointEstimate = "median", chronosDebiasResidual = false, chronosGateSurprise = false
     var chronosSurpriseTau = 1.0, chronosDraws = 8, chronosDevice = "auto", chronosModelPath: String?
     var finetuneMode = "lora", finetuneSteps = 1000, finetuneOutput: String?, saveEstimatorOutput: String?
@@ -194,7 +194,7 @@ extension SessionState {
         try c.d("decomposeMethod", &decomposeMethod); try c.d("decomposeAttribution", &decomposeAttribution)
         try c.d("decomposeGroups", &decomposeGroups); try c.d("decomposeInteractions", &decomposeInteractions)
         try c.d("decomposeEngine", &decomposeEngine); try c.d("decomposeEstimate", &decomposeEstimate)
-        try c.d("chronosMode", &chronosMode); try c.d("chronosEstimate", &chronosEstimate)
+        try c.d("chronosMode", &chronosMode)
         try c.d("chronosLogTransform", &chronosLogTransform); try c.d("chronosPairing", &chronosPairing)
         try c.d("chronosPointEstimate", &chronosPointEstimate)
         try c.d("chronosDebiasResidual", &chronosDebiasResidual); try c.d("chronosGateSurprise", &chronosGateSurprise)
@@ -504,7 +504,7 @@ extension AppModel {
         v(&decomposeMethod, &s.decomposeMethod); v(&decomposeAttribution, &s.decomposeAttribution)
         v(&decomposeGroups, &s.decomposeGroups); v(&decomposeInteractions, &s.decomposeInteractions)
         v(&decomposeEngine, &s.decomposeEngine); v(&decomposeEstimate, &s.decomposeEstimate)
-        v(&chronosMode, &s.chronosMode); v(&chronosEstimate, &s.chronosEstimate)
+        v(&chronosMode, &s.chronosMode)
         v(&chronosLogTransform, &s.chronosLogTransform); v(&chronosPairing, &s.chronosPairing)
         v(&chronosPointEstimate, &s.chronosPointEstimate); v(&chronosDebiasResidual, &s.chronosDebiasResidual)
         v(&chronosGateSurprise, &s.chronosGateSurprise); v(&chronosSurpriseTau, &s.chronosSurpriseTau)

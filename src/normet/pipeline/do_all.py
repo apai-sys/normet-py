@@ -212,10 +212,9 @@ def _cf_dml_kwargs(
 def _icn_result_to_do_all_frame(
     icn_res: Any,
     *,
-    estimate: str,
     indexed: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Build the unified do_all output frame preserving primary estimate, factual, and spreads."""
+    """Build the unified do_all output frame: level, paired, factual, spreads and quantiles."""
     idx = pd.Index(icn_res.level.index, name="date")
     obs = (
         icn_res.observed.reindex(icn_res.level.index).to_numpy(dtype=float)
@@ -231,13 +230,11 @@ def _icn_result_to_do_all_frame(
     )
     anchor_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float)
     mc_sp = icn_res.spread_by_source["mc"].to_numpy(dtype=float)
-    primary = level_v if estimate == "level" else pair_v
-    q_src = icn_res.quantiles if estimate == "level" else icn_res.paired_quantiles
 
     out = pd.DataFrame(
         {
             "observed": obs,
-            "normalised": primary,
+            "normalised": level_v,
             "factual": fact_v,
             "paired": pair_v,
             "weather_effect": obs - level_v,
@@ -247,9 +244,12 @@ def _icn_result_to_do_all_frame(
         },
         index=idx,
     )
-    if q_src is not None:
-        for col in q_src.columns:
-            out[col] = q_src[col].reindex(icn_res.level.index).to_numpy(dtype=float)
+    for prefix, q_src in (("", icn_res.quantiles), ("paired_", icn_res.paired_quantiles)):
+        if q_src is not None:
+            for col in q_src.columns:
+                out[f"{prefix}{col}"] = (
+                    q_src[col].reindex(icn_res.level.index).to_numpy(dtype=float)
+                )
     return out
 
 
@@ -320,14 +320,13 @@ def _do_all_zero_shot(
     if runner.spec.method == "icn":
         frame = runner.icn_frame(indexed)
         res = runner.icn(frame, "value")
-        out = _icn_result_to_do_all_frame(res, estimate=runner.spec.estimate, indexed=frame)
+        out = _icn_result_to_do_all_frame(res, indexed=frame)
         out.attrs["icn_diagnostics"] = res.diagnostics
         out.attrs["chronos_run_spec"] = runner.manifest(
             cfg.target_cols[0], diagnostics=res.diagnostics
         )
         log.info(
-            "do_all (ICN, %s) finished: %d timestamps, %d anchors, %d uncovered hours",
-            runner.spec.estimate,
+            "do_all (ICN) finished: %d timestamps, %d anchors, %d uncovered hours",
             len(out),
             int(res.diagnostics["n_anchors"]),
             int(res.diagnostics["uncovered_hours"]),

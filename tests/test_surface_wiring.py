@@ -468,7 +468,7 @@ def test_cli_deweather_bank_reaggregation_applies_surprise_tau(
             seen.update(kwargs)
             index = pd.DatetimeIndex(["2024-01-01"])
             return SimpleNamespace(
-                to_normet_frame=lambda estimate: pd.DataFrame(
+                to_normet_frame=lambda include_factual: pd.DataFrame(
                     {"observed": [1.0], "normalised": [1.0]}, index=index
                 )
             )

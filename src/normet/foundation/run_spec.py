@@ -23,7 +23,6 @@ from .estimator import (
 
 __all__ = [
     "CHRONOS_METHODS",
-    "CHRONOS_ESTIMATES",
     "CHRONOS_TASK_MODES",
     "ChronosRunSpec",
     "resolve_chronos_run_spec",
@@ -32,7 +31,10 @@ __all__ = [
 ]
 
 CHRONOS_METHODS = ("deweather", "icn")
-CHRONOS_ESTIMATES = ("level", "paired")
+ESTIMATE_REMOVED = (
+    "`estimate` is not an option of a normalisation: the result always holds the level in "
+    "`normalised` and the event-preserving estimate in `paired`."
+)
 CHRONOS_TASK_MODES = ("historical_deweather", "origin_forecast", "pre_intervention_frozen")
 
 _ICN_DESIGN_OVERRIDE_KEYS = frozenset(
@@ -172,7 +174,6 @@ class ChronosRunSpec:
 
     method: str = "deweather"
     task_mode: str = "historical_deweather"
-    estimate: str = "level"
     model_name: str = DEFAULT_MODEL
     model_path: str | None = None
     device: str | None = None
@@ -220,7 +221,6 @@ class ChronosRunSpec:
             "spec_version": 1,
             "method": self.method,
             "task_mode": self.task_mode,
-            "estimate": self.estimate,
             **identity,
             "device": getattr(estimator, "device", self.device),
             "context_length": int(getattr(estimator, "context_length", self.context_length)),
@@ -293,7 +293,6 @@ def resolve_chronos_run_spec(
     chronos_mode: str | None = None,
     default_method: str = "deweather",
     task_mode: str | None = None,
-    estimate: str | None = None,
     model_config: Mapping[str, Any] | None = None,
     covariates: Sequence[str] | None = None,
     variables_resample: Sequence[str] | None = None,
@@ -319,9 +318,10 @@ def resolve_chronos_run_spec(
     from .in_context import ICNDesign, MetPool
 
     mc = dict(model_config or {})
+    if "estimate" in mc:
+        raise ConfigError(ESTIMATE_REMOVED)
 
     mc_method = mc.pop("method", None)
-    mc_estimate = mc.pop("estimate", None)
     mc_task_mode = mc.pop("task_mode", None)
     mc_freeze_at = mc.pop("freeze_at", None)
     mc_model_path = mc.pop("model_path", None)
@@ -399,25 +399,7 @@ def resolve_chronos_run_spec(
     if resolved_task_mode == "pre_intervention_frozen" and resolved_freeze is None:
         raise ConfigError("task_mode='pre_intervention_frozen' requires `freeze_at` timestamp.")
 
-    # 3. Resolve estimate and detect conflicts
-    est_sources: list[tuple[str, str]] = []
-    if estimate is not None:
-        est_sources.append(("estimate", _norm_choice(estimate, CHRONOS_ESTIMATES, "estimate")))
-    if mc_estimate is not None:
-        est_sources.append(
-            (
-                "model_config['estimate']",
-                _norm_choice(mc_estimate, CHRONOS_ESTIMATES, "model_config['estimate']"),
-            )
-        )
-    if len({v for _, v in est_sources}) > 1:
-        detail = ", ".join(f"{src}={val!r}" for src, val in est_sources)
-        raise ConfigError(f"Conflicting Chronos estimate options: {detail}.")
-    resolved_estimate = est_sources[0][1] if est_sources else "level"
-    if resolved_method == "deweather" and resolved_estimate != "level":
-        raise ConfigError("estimate='paired' requires method='icn', not method='deweather'.")
-
-    # 4. Resolve live estimator and pool
+    # 3. Resolve live estimator and pool
     est_obj = estimator if estimator is not None else mc_estimator
     if estimator is not None and mc_estimator is not None and estimator is not mc_estimator:
         raise ConfigError("Conflicting estimator objects provided via estimator and model_config.")
@@ -447,7 +429,7 @@ def resolve_chronos_run_spec(
     else:
         pool_source = "external_frame"
 
-    # 5. Resolve covariates / met / past_only
+    # 4. Resolve covariates / met / past_only
     cov_list = list(dict.fromkeys(str(c) for c in (covariates or ())))
     met_list = (
         list(dict.fromkeys(str(c) for c in variables_resample))
@@ -471,7 +453,7 @@ def resolve_chronos_run_spec(
     raw_po = past_only_covariates if past_only_covariates is not None else mc_past_only
     po_tuple = tuple(dict.fromkeys(str(c) for c in (raw_po or ())))
 
-    # 6. Resolve n_samples, cross_learning, debias, quantiles
+    # 5. Resolve n_samples, cross_learning, debias, quantiles
     eff_samples = int(resolve_n_samples(n_samples, CHRONOS_BACKEND))
     eff_cross = (
         bool(cross_learning)
@@ -498,7 +480,7 @@ def resolve_chronos_run_spec(
     else:
         resolved_quantiles = None
 
-    # 7. Separate ICN design overrides vs ChronosEstimator kwargs
+    # 6. Separate ICN design overrides vs ChronosEstimator kwargs
     design_kw: dict[str, Any] = {}
     if resolved_method == "icn":
         for k in list(mc):
@@ -550,7 +532,7 @@ def resolve_chronos_run_spec(
     )
     est_use_cal = bool(mc.get("use_calendar", getattr(est_obj, "use_calendar", True)))
 
-    # 8. Resolve ICNDesign or deweather parameters + enforce task_mode temporal boundaries
+    # 7. Resolve ICNDesign or deweather parameters + enforce task_mode temporal boundaries
     resolved_design: Any = None
     if resolved_method == "icn":
         if isinstance(mc_icn_design, ICNDesign):
@@ -677,7 +659,6 @@ def resolve_chronos_run_spec(
     spec = ChronosRunSpec(
         method=resolved_method,
         task_mode=resolved_task_mode,
-        estimate=resolved_estimate,
         model_name=est_model_name,
         model_path=str(mc_model_path) if mc_model_path is not None else None,
         device=est_device,

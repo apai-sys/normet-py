@@ -191,8 +191,11 @@ def _decompose_world_model(
 
 def _open_decomposition(
     columns: Iterable[str], model: object | None, cfg: DecomposeConfig
-) -> ChronosRunner:
-    """Check the options of a Chronos decomposition and load its model."""
+) -> tuple[ChronosRunner, str]:
+    """Check the options of a Chronos decomposition and load its model.
+
+    Returns the runner and the ICN estimate to attribute, ``"level"`` or ``"paired"``.
+    """
     from ..foundation import ChronosEstimator, ChronosRunner, resolve_chronos_run_spec
 
     present = set(columns)
@@ -201,9 +204,13 @@ def _open_decomposition(
         raise ConfigError(
             "the chronos backend needs meteorological covariates to decompose: pass covariates, excluding time variables"
         )
+    options = dict(cfg.model_config or {})
+    estimate = str(options.pop("estimate", None) or "level").strip().lower()
+    if estimate not in ("level", "paired"):
+        raise ConfigError(f"`estimate` must be 'level' or 'paired', got {estimate!r}.")
     spec, runtime = resolve_chronos_run_spec(
         default_method="deweather",
-        model_config=cfg.model_config,
+        model_config=options,
         covariates=met,
         variables_resample=met,
         n_samples=cfg.n_samples,
@@ -211,6 +218,8 @@ def _open_decomposition(
         resample_df=cfg.resample_df,
         estimator=model if isinstance(model, ChronosEstimator) else None,
     )
+    if estimate == "paired" and spec.method != "icn":
+        raise ConfigError("estimate='paired' requires method='icn', not method='deweather'.")
     names = ["resample_pools", "conditional_on", "stratify_by", "conditional_k"]
     if spec.method != "icn":
         names.insert(0, "resample_df")
@@ -224,7 +233,7 @@ def _open_decomposition(
     if refused:
         raise ConfigError(f"{', '.join(refused)} not available on the chronos backend.")
     _attribution_method(cfg)
-    return ChronosRunner.open(spec, runtime)
+    return ChronosRunner.open(spec, runtime), estimate
 
 
 def _decom_met_zero_shot(
@@ -242,7 +251,7 @@ def _decom_met_zero_shot(
     if cfg.target != "value":
         work = work.rename(columns={cfg.target: "value"})
 
-    runner = _open_decomposition(work.columns, model, cfg)
+    runner, estimate = _open_decomposition(work.columns, model, cfg)
     est, spec = runner.estimator, runner.spec
     indexed = to_indexed_frame(work)
     est._check_index(indexed.index)
@@ -258,10 +267,11 @@ def _decom_met_zero_shot(
     def value_of(resample: list[str]) -> np.ndarray:
         if spec.method == "icn":
             res = runner.icn(frame, "value", met_features=resample)
-            out = res.to_normet_frame(estimate=spec.estimate)
+            series = res.level if estimate == "level" else res.paired
         else:
             out = runner.deweather(indexed, "value", met_features=resample, quantiles=(0.5,))
-        return out["normalised"].reindex(result.index).to_numpy()
+            series = out["normalised"]
+        return series.reindex(result.index).to_numpy()
 
     emi_total, contributions = _attribute(
         players,

@@ -386,7 +386,7 @@ struct NormalisePanel: View {
                                   L.text("EIV leakage severity: \(model.eivAuditSeverity.uppercased())", "EIV 泄漏程度：\(model.eivAuditSeverity.uppercased())"),
                                   model.eivAuditWarnings, model.eivAuditText, model.runAuditEIV)
                     } else {
-                        SeriesCard(title: L.text("Observed and normalised", "观测与归一化序列"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L,
+                        SeriesCard(title: L.text("Observed and normalised", "观测与归一化序列"), payload: series, names: series.drawable(["observed", "normalised", "factual", "paired"]), language: L,
                                    onPrintFigure: model.availableFigureKinds.contains("normalise") ? { model.openPrintFigure(kind: "normalise") } : nil)
                         ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.reading, language: L)
                     }
@@ -696,8 +696,6 @@ struct NormaliseSetupCard: View {
                         : L.text("The checkpoint conditions on past and future weather, which is resampled from the record.", "检查点同时以过去和未来的气象为条件，气象取值从记录中重采样。"),
                        selection: $model.chronosMode, options: [("deweather", L.text("Zero-shot", "零样本")), ("icn", L.text("In context (ICN)", "上下文内（ICN）"))])
             if model.chronosMode == "icn" {
-                SegmentRow(label: L.text("Estimate", "估计"), help: L.text("Level reports the counterfactual series; paired keeps the observed event by adding the draw-derived weather contrast to the observation.", "Level 给出反事实序列；paired 将抽样得到的气象反差加到观测上，保留原有事件。"),
-                           selection: $model.chronosEstimate, options: [("level", L.text("Level", "水平")), ("paired", L.text("Paired", "配对"))])
                 MenuRow(label: L.text("Pairing", "配对方式"), help: L.text("How the observed series is re-based onto the counterfactual weather. Auto follows the engine: log-ratio under the log transform, ratio otherwise.", "观测序列如何重新锚定到反事实气象。自动遵循引擎规则：对数变换时为对数比，否则为比值。"),
                         selection: $model.chronosPairing, options: [("auto", L.text("Auto", "自动")), ("additive", L.text("Additive", "加性")), ("ratio", L.text("Ratio", "比值")), ("log_ratio", L.text("Log ratio", "对数比")), ("rank", L.text("Rank", "秩"))], width: nil)
                 SegmentRow(label: L.text("Point estimate", "点估计"), help: L.text("The predictive fan's point forecast: its median, or the quantile mean, which removes part of the level bias under multiplicative noise.", "预测分布的点预测：中位数，或分位数均值（可去除乘性噪声下的部分水平偏差）。"),
