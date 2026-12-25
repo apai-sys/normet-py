@@ -42,6 +42,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   instead of 1595 and 2676 s and their event errors moved by about 0.01 or less. `cv_embargo`
   defaults to one day, at most a quarter of a fold (was 0). For the former folds pass
   `model_config={"cv_strategy": "random"}`.
+- **FLAML tunes on the same folds as LightGBM.** `cv_strategy="auto"` now means blocked folds one
+  day apart where the rows carry dates, and `cv_embargo` sets the gap. On the same twelve records
+  (30 iterations) the weekly RMSE of `normalised` fell from 3.51 to 3.13 and the mean run time
+  from 437 to 37 s. The error of a 45-day event fell from 0.09 to 0.07 in `paired` and rose from
+  0.10 to 0.14 in `normalised`; hourly RMSE of `paired` rose from 6.1 to 9.2. Cross-fitted and
+  DML runs took 136 and 177 s instead of 994 and 2313 s; their weekly RMSE and event errors did
+  not change by more than the noise between records. A run with a short `time_budget` is scored
+  on these folds too, where FLAML may have held out one random part. `"random"` restores FLAML's
+  own choice, which also stands if `split_type`, `groups` or `eval_method="holdout"` is given.
 - **Breaking: one meaning for `normalised` and `paired` in every backend.** A world model's
   `normalised` used to hold the paired estimate when `paired=True` and the level otherwise. It
   is now always the level with the weather averaged out, as for trees, and `paired=True` adds a

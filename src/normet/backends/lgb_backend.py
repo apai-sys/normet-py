@@ -21,6 +21,7 @@ from ._shared import (
     resolve_model_file,
     resolve_sample_weight,
     save_joblib_model,
+    tuning_folds,
 )
 
 log = get_logger(__name__)
@@ -260,50 +261,6 @@ def load_lgb(path: str | Path = ".", filename: str | None = None) -> LgbModel:
     return model
 
 
-def _row_dates(df: pd.DataFrame) -> pd.DatetimeIndex | None:
-    """Time stamps of the rows, or None if the frame has no complete set."""
-    if "date" in df.columns and pd.api.types.is_datetime64_any_dtype(df["date"]):
-        dates = pd.DatetimeIndex(df["date"])
-    elif isinstance(df.index, pd.DatetimeIndex):
-        dates = df.index
-    else:
-        return None
-    if dates.hasnans:
-        return None
-    return dates if dates.tz is None else dates.tz_convert("UTC").tz_localize(None)
-
-
-def _day_embargo(dates: pd.DatetimeIndex, n_splits: int) -> int:
-    """Time steps in one day, at most a quarter of a fold so that short records keep their data."""
-    stamps = np.unique(dates.to_numpy())
-    if len(stamps) < 2:
-        return 0
-    steps = round(float(np.timedelta64(1, "D") / np.median(np.diff(stamps))))
-    return min(steps, len(stamps) // (4 * n_splits))
-
-
-def _tuning_folds(
-    df: pd.DataFrame, strategy: str, n_splits: int, embargo: int | None
-) -> list[tuple[np.ndarray, np.ndarray]] | None:
-    """Contiguous folds for the hyperparameter search, or None for random ones.
-
-    Neighbouring hours are nearly copies of each other. Random folds put them on both sides,
-    so the search rewards trees that memorise the hour and stops boosting late.
-    """
-    from ..utils.cv import blocked_time_cv
-
-    if strategy == "random":
-        return None
-    dates = _row_dates(df)
-    if strategy == "auto" and (dates is None or dates.nunique() < n_splits):
-        return None
-    if dates is None:  # asked for blocks: take the rows as ordered in time
-        dates = pd.date_range("2000-01-01", periods=len(df), freq="h")
-    if embargo is None:
-        embargo = _day_embargo(dates, n_splits)
-    return list(blocked_time_cv(pd.DataFrame({"date": dates}), n_splits=n_splits, embargo=embargo))
-
-
 def train_lgb(
     df: pd.DataFrame,
     target: str = "value",
@@ -432,7 +389,7 @@ def train_lgb(
         ds_kwargs["categorical_feature"] = [covariates.index(c) for c in cat_cols]
     dtrain = lgb.Dataset(x_mat, **ds_kwargs)
 
-    cv_folds_list = _tuning_folds(df_sub, cv_strategy, int(cfg["cv_folds"]), cv_embargo)
+    cv_folds_list = tuning_folds(df_sub, cv_strategy, int(cfg["cv_folds"]), cv_embargo)
     n_folds = int(cfg["cv_folds"])
     if cv_folds_list is None and n < n_folds:
         raise ValueError(
