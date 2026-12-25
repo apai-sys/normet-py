@@ -153,11 +153,11 @@ class _Estimator:
         return pd.DataFrame({"normalised": 1.0}, index=x.index)
 
     def normalise_in_context_multisite(self, sites, *args, **kwargs):
-        class Result:
-            def to_normet_frame(self, **kwargs):
-                return pd.DataFrame({"normalised": 1.0}, index=sites["A"].index)
+        from normet.foundation import ICNResult
 
-        return {"A": Result()}
+        ones = pd.Series(1.0, index=sites["A"].index)
+        spread = pd.DataFrame({"anchor": 0.0, "mc": 0.0}, index=ones.index)
+        return {"A": ICNResult(ones, ones, ones * 0.0, spread, ones.astype(int))}
 
 
 @pytest.mark.parametrize("method", ["deweather", "icn"])
@@ -261,8 +261,13 @@ def test_decomposition_honours_error_policy(monkeypatch, weather, backend):
 
     monkeypatch.setattr(importlib.import_module("normet.analysis.decomposition"), "decompose", stub)
     panel = pd.concat([weather.iloc[:20].assign(site=s, ws=i) for i, s in enumerate("AB", 1)])
-    estimator = _Estimator()
-    kw = dict(target="NO2", backend=backend, model=estimator)
+    model = None
+    if backend == "chronos":
+        from normet.foundation import ChronosEstimator
+
+        model = ChronosEstimator(device="cpu")
+        model._pipeline = object()  # loaded, so that nothing is fetched
+    kw = dict(target="NO2", covariates=["ws"], backend=backend, model=model)
     with pytest.raises(RuntimeError, match="failed station"):
         decompose_multisite(panel, "site", on_error="raise", **kw)
     out = decompose_multisite(panel, "site", on_error="warn", **kw)

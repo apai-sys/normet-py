@@ -7,7 +7,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
@@ -46,6 +46,9 @@ from ..utils.prepare import (
 )
 from ..world_model._common import _ensure_datetime_frame
 from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
+
+if TYPE_CHECKING:
+    from ..foundation import ChronosRunner, ChronosRunSpec
 
 log = get_logger(__name__)
 
@@ -250,19 +253,11 @@ def _icn_result_to_do_all_frame(
     return out
 
 
-def _do_all_zero_shot(
-    df: pd.DataFrame, cfg: SingleConfig
-) -> tuple[pd.DataFrame, object, pd.DataFrame]:
-    """Chronos branch of :func:`do_all`: resolve ChronosRunSpec -> prepare -> load -> deweather / ICN."""
-    from ..foundation import (
-        ChronosEstimator,
-        MetPool,
-        add_calendar_covariates,
-        resolve_chronos_run_spec,
-        to_indexed_frame,
-    )
+def _resolve_chronos(cfg: SingleConfig) -> tuple[ChronosRunSpec, dict[str, Any]]:
+    """What the Chronos options of *cfg* ask for."""
+    from ..foundation import resolve_chronos_run_spec
 
-    spec, runtime = resolve_chronos_run_spec(
+    return resolve_chronos_run_spec(
         chronos_mode=cfg.chronos_mode,
         default_method="deweather",
         model_config=cfg.model_config,
@@ -275,17 +270,18 @@ def _do_all_zero_shot(
         default_quantiles=(0.1, 0.5, 0.9),
         resample_df=cfg.resample_df,
     )
-    estimator_arg = runtime["estimator"]
-    custom_pipeline = runtime["pipeline"]
-    pool_obj = runtime["pool_obj"]
-    model_path = runtime["model_path"]
-    met = list(spec.met_features)
-    kept = list(spec.covariates)
+
+
+def _prepare_chronos(
+    df: pd.DataFrame, cfg: SingleConfig, spec: ChronosRunSpec
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """One site's prepared frame, and the hourly frame the model reads."""
+    from ..foundation import to_indexed_frame
 
     df_prep = prepare_data(
         df,
         target=cfg.target_cols[0],
-        covariates=kept,
+        covariates=list(spec.covariates),
         split_method=cfg.split_method,
         train_fraction=cfg.train_fraction,
         seed=cfg.seed,
@@ -293,119 +289,59 @@ def _do_all_zero_shot(
         max_gap=cfg.max_gap,
         embargo=_prepare_embargo(cfg.embargo),
     )
-    if cfg.log_transform and spec.method == "deweather":  # ICN transforms inside its design
+    if cfg.log_transform and spec.method == "deweather":  # ICN has it in its design
         df_prep = log1p_target(df_prep)
-    indexed = to_indexed_frame(df_prep)
+    return df_prep, to_indexed_frame(df_prep)
 
-    if estimator_arg is not None:
-        estimator = estimator_arg
-        if estimator.met_covariates is None:
-            estimator.met_covariates = list(met)
-        if custom_pipeline is None and getattr(estimator, "_pipeline", None) is None:
-            estimator._load_pipeline()
-    elif model_path is not None:
-        estimator = ChronosEstimator.load(model_path, device=spec.device)
-        if estimator.met_covariates is None:
-            estimator.met_covariates = list(met)
-    else:
-        estimator = ChronosEstimator(met_covariates=met, **spec.estimator_kwargs)
-        if custom_pipeline is None:
-            estimator._load_pipeline()
+
+def _deweather_chronos(
+    indexed: pd.DataFrame, cfg: SingleConfig, runner: ChronosRunner
+) -> pd.DataFrame:
+    out = runner.deweather(indexed, "value")
+    return expm1_columns(out) if cfg.log_transform else out
+
+
+def _do_all_zero_shot(
+    df: pd.DataFrame, cfg: SingleConfig
+) -> tuple[pd.DataFrame, object, pd.DataFrame]:
+    """Chronos branch of :func:`do_all`."""
+    from ..foundation import ChronosRunner
+
+    spec, runtime = _resolve_chronos(cfg)
+    df_prep, indexed = _prepare_chronos(df, cfg, spec)  # before the model: bad data fails fast
+    runner = ChronosRunner.open(spec, runtime)
+    runner.estimator._check_index(indexed.index)
     log.info(
         "Chronos ready on %s | context=%d | horizon=%d",
-        estimator.device,
-        estimator.context_length,
-        estimator.prediction_length,
+        runner.estimator.device,
+        runner.estimator.context_length,
+        runner.estimator.prediction_length,
     )
-    estimator._check_index(indexed.index)
-
-    if spec.method == "icn":
-        calendar_added = bool(spec.use_calendar)
-        indexed_icn = add_calendar_covariates(indexed) if calendar_added else indexed
-        pool_arg: MetPool | None = None
-        pool_frame: pd.DataFrame | None = None
-        if pool_obj is not None:
-            if isinstance(pool_obj, MetPool):
-                pool_arg = pool_obj
-                pool_frame = pool_obj.df
-            else:
-                pool_indexed = to_indexed_frame(pool_obj)
-                pool_arg = MetPool.from_frame(pool_indexed, met)
-                pool_frame = pool_arg.df
-        icn_res = estimator.normalise_in_context(
-            indexed_icn,
-            "value",
-            design=spec.design,
-            pipeline=custom_pipeline,
-            met_features=met,
-            schema="normet",
-            pool=pool_arg,
-            quantiles=spec.quantiles,
-            past_only_covariates=spec.past_only_covariates or None,
-        )
-        if spec.debias:
-            from ..foundation import debias_icn_residuals
-
-            icn_res = debias_icn_residuals(
-                icn_res, indexed_icn, met_cols=met, pool=pool_arg, seed=spec.seed
-            )
-        out = _icn_result_to_do_all_frame(
-            icn_res,
-            estimate=spec.estimate,
-            indexed=indexed_icn,
-        )
-        out.attrs["icn_diagnostics"] = icn_res.diagnostics
-        out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
-            estimator=estimator,
-            target=cfg.target_cols[0],
-            diagnostics=icn_res.diagnostics,
-            pool_frame=pool_frame,
-            calendar_added=calendar_added,
+    if runner.spec.method == "icn":
+        frame = runner.icn_frame(indexed)
+        res = runner.icn(frame, "value")
+        out = _icn_result_to_do_all_frame(res, estimate=runner.spec.estimate, indexed=frame)
+        out.attrs["icn_diagnostics"] = res.diagnostics
+        out.attrs["chronos_run_spec"] = runner.manifest(
+            cfg.target_cols[0], diagnostics=res.diagnostics
         )
         log.info(
             "do_all (ICN, %s) finished: %d timestamps, %d anchors, %d uncovered hours",
-            spec.estimate,
+            runner.spec.estimate,
             len(out),
-            int(icn_res.diagnostics["n_anchors"]),
-            int(icn_res.diagnostics["uncovered_hours"]),
+            int(res.diagnostics["n_anchors"]),
+            int(res.diagnostics["uncovered_hours"]),
         )
-        return out, estimator, df_prep
+        return out, runner.estimator, df_prep
 
-    out = estimator.deweather(
-        indexed,
-        "value",
-        met_features=met,
-        n_samples=spec.n_samples,
-        quantiles=spec.quantiles or (0.1, 0.5, 0.9),
-        random_state=spec.seed,
-        schema="normet",
-        head=spec.head,
-        point_estimate=spec.point_estimate,
-        burn_in=spec.burn_in,
-        min_context=spec.min_context,
-    )
-    out.index.name = "date"
-    seeded = int(out.attrs.get("seeded_rows", 0))
-    if cfg.log_transform:
-        out = expm1_columns(out)
-    valid_mask = np.isfinite(out["normalised"].to_numpy(dtype=float))
-    valid_idx = out.index[valid_mask]
-    out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
-        estimator=estimator,
-        target=cfg.target_cols[0],
-        calendar_added=False,
-        valid_timestamps={
-            "start": valid_idx[0].isoformat() if len(valid_idx) else None,
-            "end": valid_idx[-1].isoformat() if len(valid_idx) else None,
-            "n_valid": int(len(valid_idx)),
-        },
-    )
+    out = _deweather_chronos(indexed, cfg, runner)
+    out.attrs["chronos_run_spec"] = runner.manifest(cfg.target_cols[0], out=out)
     log.info(
         "do_all finished: %d timestamps, first %d seeded with observed values",
         len(out),
-        seeded,
+        int(out.attrs.get("seeded_rows", 0)),
     )
-    return out, estimator, df_prep
+    return out, runner.estimator, df_prep
 
 
 def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, object, pd.DataFrame]:
@@ -659,6 +595,29 @@ def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -
     )
 
 
+def _resolve_do_all_config(config: SingleConfig | None = None, **kwargs: Any) -> SingleConfig:
+    """The options of one :func:`do_all` run, checked against each other."""
+    _cfg = _resolve_single_config(config, **kwargs)
+    if _cfg.target is None:
+        raise ValueError("`target` must be provided either directly or via config.")
+    if len(_cfg.target_cols) > 1 and str(_cfg.backend).lower() != "world_model":
+        raise ConfigError(
+            f"Several targets ({_cfg.target_cols}) need backend='world_model', which fits "
+            f"one joint model over them; backend={_cfg.backend!r} trains on one column."
+        )
+    _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
+    _validate_engine_options(_cfg)
+    if _cfg.normalise_method == "dml" and _cfg.cross_fit:
+        raise ConfigError(
+            "`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False."
+        )
+    if is_chronos_backend(_cfg.backend) and _cfg.normalise_method != "standard":
+        raise ConfigError(
+            "`normalise_method` selects an AutoML de-weathering engine; the Chronos backend has its own (chronos_mode/ICN)."
+        )
+    return _cfg
+
+
 def do_all(
     df: pd.DataFrame,
     target: str | list[str] | None = None,
@@ -720,24 +679,7 @@ def do_all(
         raise ValueError("`target` must be provided either directly or via config.")
     loc = locals()
     overrides = {f.name: loc[f.name] for f in fields(SingleConfig) if f.name in loc}
-    _cfg = _resolve_single_config(config=config or SingleConfig(), **overrides, **kwargs)
-    if _cfg.target is None:
-        raise ValueError("`target` must be provided either directly or via config.")
-    if len(_cfg.target_cols) > 1 and str(_cfg.backend).lower() != "world_model":
-        raise ConfigError(
-            f"Several targets ({_cfg.target_cols}) need backend='world_model', which fits "
-            f"one joint model over them; backend={_cfg.backend!r} trains on one column."
-        )
-    _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
-    _validate_engine_options(_cfg)
-    if _cfg.normalise_method == "dml" and _cfg.cross_fit:
-        raise ConfigError(
-            "`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False."
-        )
-    if is_chronos_backend(_cfg.backend) and _cfg.normalise_method != "standard":
-        raise ConfigError(
-            "`normalise_method` selects an AutoML de-weathering engine; the Chronos backend has its own (chronos_mode/ICN)."
-        )
+    _cfg = _resolve_do_all_config(config=config or SingleConfig(), **overrides, **kwargs)
 
     log.info(
         "Starting do_all | backend=%s | target=%s | n_samples=%d",

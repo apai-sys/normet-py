@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -26,6 +26,9 @@ from .normalise import (
     _mc_seeds,
     _prepare_resample_context,
 )
+
+if TYPE_CHECKING:
+    from ..foundation import ChronosRunner
 
 
 def _decompose_world_model(
@@ -186,32 +189,18 @@ def _decompose_world_model(
     return result
 
 
-def _decom_met_zero_shot(
-    df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
-) -> pd.DataFrame:
-    from ..foundation import (
-        ChronosEstimator,
-        MetPool,
-        add_calendar_covariates,
-        resolve_chronos_run_spec,
-        to_indexed_frame,
-    )
+def _open_decomposition(
+    columns: Iterable[str], model: object | None, cfg: DecomposeConfig
+) -> ChronosRunner:
+    """Check the options of a Chronos decomposition and load its model."""
+    from ..foundation import ChronosEstimator, ChronosRunner, resolve_chronos_run_spec
 
-    if cfg.target is None:
-        raise DataError("`target` must be provided.")
-    work = process_date(df.copy()) if "date" not in df.columns else df.copy()
-    work = work[work["date"].notna()].sort_values("date").reset_index(drop=True)
-    if cfg.target not in work.columns:
-        raise DataError(f"`df` does not contain the target column '{cfg.target}'.")
-    observed = work[cfg.target].to_numpy()
-    if cfg.target != "value":
-        work = work.rename(columns={cfg.target: "value"})
-    met = [c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in work.columns]
+    present = set(columns)
+    met = [c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in present]
     if not met:
         raise ConfigError(
             "the chronos backend needs meteorological covariates to decompose: pass covariates, excluding time variables"
         )
-
     spec, runtime = resolve_chronos_run_spec(
         default_method="deweather",
         model_config=cfg.model_config,
@@ -222,90 +211,57 @@ def _decom_met_zero_shot(
         resample_df=cfg.resample_df,
         estimator=model if isinstance(model, ChronosEstimator) else None,
     )
-    method_mode = spec.method
-    estimate = spec.estimate
-    model_path = runtime["model_path"]
-    custom_pipeline = runtime["pipeline"]
-    pool_obj = runtime["pool_obj"]
-
-    refuse_names = (
-        ("resample_pools", "conditional_on", "stratify_by", "conditional_k")
-        if method_mode == "icn"
-        else ("resample_df", "resample_pools", "conditional_on", "stratify_by", "conditional_k")
-    )
-    refused = [n for n in refuse_names if getattr(cfg, n) is not None]
+    names = ["resample_pools", "conditional_on", "stratify_by", "conditional_k"]
+    if spec.method != "icn":
+        names.insert(0, "resample_df")
+    refused = [n for n in names if getattr(cfg, n) is not None]
     if cfg.return_uncertainty:
         refused.append("return_uncertainty")
     if cfg.scale != "additive":
         refused.append(f"scale={cfg.scale!r}")
+    if spec.debias:  # its correction averages over all the weather, not over a subset of it
+        refused.append("debias")
     if refused:
         raise ConfigError(f"{', '.join(refused)} not available on the chronos backend.")
     _attribution_method(cfg)
+    return ChronosRunner.open(spec, runtime)
 
+
+def _decom_met_zero_shot(
+    df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
+) -> pd.DataFrame:
+    from ..foundation import to_indexed_frame
+
+    if cfg.target is None:
+        raise DataError("`target` must be provided.")
+    work = process_date(df.copy()) if "date" not in df.columns else df.copy()
+    work = work[work["date"].notna()].sort_values("date").reset_index(drop=True)
+    if cfg.target not in work.columns:
+        raise DataError(f"`df` does not contain the target column '{cfg.target}'.")
+    observed = work[cfg.target].to_numpy()
+    if cfg.target != "value":
+        work = work.rename(columns={cfg.target: "value"})
+
+    runner = _open_decomposition(work.columns, model, cfg)
+    est, spec = runner.estimator, runner.spec
     indexed = to_indexed_frame(work)
-    est = runtime["estimator"]
-    if est is None:
-        if model_path is not None:
-            est = ChronosEstimator.load(model_path, device=spec.device)
-            if est.met_covariates is None:
-                est.met_covariates = list(met)
-        else:
-            est = ChronosEstimator(met_covariates=met, **spec.estimator_kwargs)
-            if custom_pipeline is None:
-                est._load_pipeline()
     est._check_index(indexed.index)
 
     players, method = _attribution_plan(
-        met, cfg, default_order=lambda feats: _rank_by_sensitivity(est, indexed, feats, cfg)
+        list(spec.met_features),
+        cfg,
+        default_order=lambda feats: _rank_by_sensitivity(est, indexed, feats, cfg),
     )
     result = pd.DataFrame({"observed": observed}, index=pd.DatetimeIndex(work["date"], name="date"))
-    ext_pool: MetPool | None = None
-    indexed_icn: pd.DataFrame | None = None
-    if method_mode == "icn":
-        indexed_icn = add_calendar_covariates(indexed)
-        if pool_obj is not None:
-            if isinstance(pool_obj, MetPool):
-                ext_pool = pool_obj
-            else:
-                rw = pool_obj.copy()
-                if not isinstance(rw.index, pd.DatetimeIndex) and "date" not in rw.columns:
-                    rw = process_date(rw)
-                ext_pool = MetPool.from_frame(to_indexed_frame(rw), met)
+    frame = runner.icn_frame(indexed)
 
     def value_of(resample: list[str]) -> np.ndarray:
-        if method_mode == "icn":
-            assert indexed_icn is not None
-            return (
-                est.normalise_in_context(
-                    indexed_icn,
-                    "value",
-                    design=spec.design,
-                    pipeline=custom_pipeline,
-                    met_features=resample,
-                    pool=ext_pool,
-                    past_only_covariates=spec.past_only_covariates or None,
-                )
-                .to_normet_frame(estimate=estimate)["normalised"]
-                .reindex(result.index)
-                .to_numpy()
-            )
-        return (
-            est.deweather(
-                indexed,
-                "value",
-                met_features=resample,
-                n_samples=spec.n_samples,
-                quantiles=(0.5,),
-                random_state=spec.seed,
-                schema="normet",
-                head=spec.head,
-                point_estimate=spec.point_estimate,
-                burn_in=spec.burn_in,
-                min_context=spec.min_context,
-            )["normalised"]
-            .reindex(result.index)
-            .to_numpy()
-        )
+        if spec.method == "icn":
+            res = runner.icn(frame, "value", met_features=resample)
+            out = res.to_normet_frame(estimate=spec.estimate)
+        else:
+            out = runner.deweather(indexed, "value", met_features=resample, quantiles=(0.5,))
+        return out["normalised"].reindex(result.index).to_numpy()
 
     emi_total, contributions = _attribute(
         players,

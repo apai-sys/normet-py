@@ -98,6 +98,7 @@ from .run_spec import (
     resolve_chronos_run_spec,
     resolve_model_revision,
 )
+from .runner import ChronosRunner
 
 __all__ = [
     "CHRONOS_BACKEND",
@@ -107,6 +108,7 @@ __all__ = [
     "CHRONOS_METHODS",
     "CHRONOS_TASK_MODES",
     "ChronosRunSpec",
+    "ChronosRunner",
     "chronos_manifest_metadata",
     "resolve_chronos_run_spec",
     "resolve_model_revision",

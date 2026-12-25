@@ -141,6 +141,19 @@ These have no deprecation period: before 1.0 the public API may change in any re
 
 ### Fixed
 
+- **Chronos runs the same way from every entry point.** `do_all`, `do_all_multisite`,
+  `decompose`, `normet deweather` and the GUI each had their own copy of the steps that load
+  the model, build the weather pool and call it, and the copies had drifted. They now share
+  `normet.foundation.ChronosRunner`. What changes:
+  - `do_all_multisite(backend="chronos")` applies `impute`, `max_gap` and `embargo`,
+    refuses `normalise_method="dml"` and warns about unknown options, as `do_all` does. It used
+    to ignore all of them without a word.
+  - `decompose_multisite` accepts the ICN options in `model_config` (`surprise_tau`,
+    `direction`, `task_mode` and the rest); they raised a `TypeError`.
+  - `decompose` and `decompose_multisite` refuse `debias=True`, which `decompose` ignored.
+  - `normet deweather --method icn --resample-data` keeps the gaps of the weather pool. Rows on
+    either side of a gap were joined, so a block of weather could run from one season into the
+    next.
 - **macOS: LightGBM no longer crashes or hangs in a process that has loaded PyTorch.** Each
   brings its own OpenMP runtime, and a second LightGBM thread (`n_cores=2` after a Chronos run,
   say) ended the process. Tree models now use one thread there, and say so in the log.
