@@ -1451,9 +1451,7 @@ def _build_cli() -> Any:
 
         from ..core.exceptions import ConfigError
         from ..foundation import (
-            MetPool,
-            add_calendar_covariates,
-            chronos_manifest_metadata,
+            ChronosRunner,
             resolve_chronos_run_spec,
         )
 
@@ -1613,7 +1611,7 @@ def _build_cli() -> Any:
             else (5 if method == "icn" else 8)
         )
         try:
-            spec, _ = resolve_chronos_run_spec(
+            spec, runtime = resolve_chronos_run_spec(
                 method=method,
                 task_mode=cfg.get("task_mode"),
                 estimate=estimate,
@@ -1631,6 +1629,7 @@ def _build_cli() -> Any:
             )
         except (ConfigError, ValueError) as exc:
             raise click.BadParameter(str(exc)) from exc
+        runner = ChronosRunner.open(spec, runtime)
 
         if len(df) > est.context_length + est.prediction_length:
             sh = est.covariate_sensitivity(
@@ -1656,48 +1655,10 @@ def _build_cli() -> Any:
             )
         icn_diags: dict[str, Any] | None = None
         if spec.method == "icn":
-            df_icn = add_calendar_covariates(df)
-            pool_arg = MetPool.from_frame(pool_frame, met) if pool_frame is not None else None
+            df_icn = runner.icn_frame(df)
+            icn_res = runner.icn(df_icn, target, save_bank=save_bank or None)
             if save_bank:
-                from ..foundation import build_icn_draw_bank
-
-                bank = build_icn_draw_bank(
-                    est,
-                    df_icn,
-                    target,
-                    design=spec.design,
-                    met_features=met,
-                    schema="normet",
-                    pool=pool_arg,
-                    quantiles=spec.quantiles,
-                )
-                icn_res = bank.aggregate(schema="normet")
-                bank_meta_save = chronos_manifest_metadata(
-                    spec,
-                    estimator=est,
-                    target=target,
-                    diagnostics=icn_res.diagnostics,
-                    pool_frame=pool_arg.df if pool_arg is not None else None,
-                    calendar_added=True,
-                    kind="icn_draw_bank",
-                )
-                bank.save(Path(save_bank), metadata=bank_meta_save)
                 click.echo(f"[deweather] saved ICN draw bank → {save_bank}")
-            else:
-                icn_res = est.normalise_in_context(
-                    df_icn,
-                    target,
-                    design=spec.design,
-                    met_features=met,
-                    pool=pool_arg,
-                    quantiles=spec.quantiles,
-                )
-            if spec.debias:
-                from ..foundation import debias_icn_residuals
-
-                icn_res = debias_icn_residuals(
-                    icn_res, df_icn, met_cols=met, pool=pool_arg, seed=seed
-                )
             icn_diags = icn_res.diagnostics
             if placebo_requested:
                 from ..foundation import (
@@ -1761,20 +1722,7 @@ def _build_cli() -> Any:
                     f"[deweather] mean(normalised - observed) = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
                 )
         else:
-            out = est.deweather(
-                df,
-                target,
-                met_features=met,
-                n_samples=spec.n_samples,
-                quantiles=spec.quantiles or (0.1, 0.5, 0.9),
-                random_state=seed,
-                schema="normet",
-                head=spec.head,
-                point_estimate=spec.point_estimate,
-                burn_in=spec.burn_in,
-                min_context=spec.min_context,
-            )
-            out.index.name = "date"
+            out = runner.deweather(df, target)
             seeded = int(out.attrs.get("seeded_rows", 0))
             if seeded:
                 click.echo(
@@ -1784,20 +1732,10 @@ def _build_cli() -> Any:
                 click.echo(
                     f"[deweather] mean(normalised - observed){' over the rest' if seeded else ''} = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
                 )
-        valid_mask = np.isfinite(out["normalised"].to_numpy(dtype=float))
-        valid_idx = out.index[valid_mask]
-        manifest_meta = chronos_manifest_metadata(
-            spec,
-            estimator=est,
-            target=target,
+        manifest_meta = runner.metadata(
+            target,
             diagnostics=icn_diags,
-            pool_frame=pool_frame,
-            calendar_added=(spec.method == "icn"),
-            valid_timestamps={
-                "start": valid_idx[0].isoformat() if len(valid_idx) else None,
-                "end": valid_idx[-1].isoformat() if len(valid_idx) else None,
-                "n_valid": int(len(valid_idx)),
-            },
+            out=out,
             data_shape=df.shape,
             result_shape=out.shape,
         )

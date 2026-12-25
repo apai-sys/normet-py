@@ -568,9 +568,10 @@ def test_gui_bank_reaggregation_passes_surprise_tau(monkeypatch, tmp_path):
             seen.update(kwargs)
             index = pd.DatetimeIndex(["2024-01-03"])
             return SimpleNamespace(
+                diagnostics={},
                 to_normet_frame=lambda estimate: pd.DataFrame(
                     {"observed": [1.0], "normalised": [1.0]}, index=index
-                )
+                ),
             )
 
     monkeypatch.setattr(foundation.ICNDrawBank, "load", staticmethod(lambda path: _Bank()))

@@ -890,7 +890,6 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     import pandas as pd
     from click.testing import CliRunner
 
-    import normet.foundation as foundation
     from normet.app.cli import _build_cli
     from normet.foundation import ChronosEstimator, ICNResult
 
@@ -945,7 +944,7 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
         seen_debias.append((list(met_cols or []), seed))
         return result
 
-    monkeypatch.setattr(foundation, "debias_icn_residuals", _fake_debias)
+    monkeypatch.setattr("normet.foundation.runner.debias_icn_residuals", _fake_debias)
 
     out_csv = tmp_path / "icn.csv"
     res = runner.invoke(

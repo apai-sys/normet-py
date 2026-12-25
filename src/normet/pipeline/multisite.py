@@ -8,6 +8,7 @@ import json
 import sys
 import uuid
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -146,194 +147,89 @@ def _do_all_multisite_chronos(
     do_all_kwargs: dict[str, Any],
     on_error: str = "warn",
 ) -> Any:
-    """Single-checkpoint in-process fast path for ``do_all_multisite(..., backend="chronos")``."""
-    from ..foundation import (
-        ChronosEstimator,
-        MetPool,
-        add_calendar_covariates,
-        resolve_chronos_run_spec,
-        to_indexed_frame,
+    """Chronos branch of :func:`do_all_multisite`: every site runs on one loaded model."""
+    from ..foundation import ChronosRunner
+    from .do_all import (
+        _deweather_chronos,
+        _icn_result_to_do_all_frame,
+        _prepare_chronos,
+        _resolve_chronos,
+        _resolve_do_all_config,
     )
-    from ..utils.prepare import expm1_columns, log1p_target, prepare_data
-    from .do_all import _icn_result_to_do_all_frame
 
     _validate_site_args(df, site_col, on_error)
     sites = list(pd.unique(df[site_col]))
     if not sites:
         raise RuntimeError("All per-site do_all runs failed.")
 
-    seed = int(do_all_kwargs.get("seed", 7_654_321))
-    log_transform = bool(do_all_kwargs.get("log_transform", False))
-    spec, runtime = resolve_chronos_run_spec(
-        chronos_mode=do_all_kwargs.get("chronos_mode"),
-        default_method="deweather",
-        model_config=do_all_kwargs.get("model_config"),
-        covariates=covariates,
-        variables_resample=do_all_kwargs.get("variables_resample"),
-        n_samples=do_all_kwargs.get("n_samples"),
-        seed=seed,
-        log_transform=log_transform,
-        quantiles=do_all_kwargs.get("return_quantiles"),
-        default_quantiles=(0.1, 0.5, 0.9),
-        resample_df=do_all_kwargs.get("resample_df"),
+    cfg = _resolve_do_all_config(
+        target=target, covariates=covariates, backend=CHRONOS_BACKEND, **do_all_kwargs
     )
-    estimator_arg = runtime["estimator"]
-    custom_pipeline = runtime["pipeline"]
-    pool_obj = runtime["pool_obj"]
-    model_path = runtime["model_path"]
-    met = list(spec.met_features)
-    kept = list(spec.covariates)
-
-    if estimator_arg is not None:
-        estimator = estimator_arg
-    elif model_path is not None:
-        estimator = ChronosEstimator.load(model_path, device=spec.device)
-    else:
-        estimator = ChronosEstimator(met_covariates=met, **spec.estimator_kwargs)
-    if estimator.met_covariates is None:
-        estimator.met_covariates = list(met)
-    if custom_pipeline is None and getattr(estimator, "_pipeline", None) is None:
-        estimator._load_pipeline()
+    runner = ChronosRunner.open(*_resolve_chronos(cfg))
+    spec = runner.spec
     log.info(
         "do_all_multisite (chronos, %s): %d sites sharing one checkpoint on %s",
         spec.method,
         len(sites),
-        estimator.device,
+        runner.estimator.device,
     )
 
     failed: dict[Any, str] = {}
     empty: list[Any] = []
-    prepared: list[tuple[Any, pd.DataFrame]] = []
-    for site_value in sites:
-        sub = df[df[site_col].isna() if pd.isna(site_value) else df[site_col] == site_value]
+    pieces: list[pd.DataFrame] = []
+    models: dict[Any, Any] = {}
+    site_diags: dict[str, Any] = {}
+
+    def attempt(site: Any, stage: str, step: Callable[[], Any]) -> Any:
         try:
-            df_prep = prepare_data(
-                sub.drop(columns=[site_col]),
-                target=target,
-                covariates=kept,
-                split_method=str(do_all_kwargs.get("split_method", "random")),
-                train_fraction=float(do_all_kwargs.get("train_fraction", 0.75)),
-                seed=seed,
-            )
-            if log_transform and spec.method == "deweather":  # ICN transforms inside its design
-                df_prep = log1p_target(df_prep)
-            indexed = to_indexed_frame(df_prep)
-            estimator._check_index(indexed.index)
-            prepared.append((site_value, indexed))
+            return step()
         except Exception as exc:
             if on_error == "raise":
                 raise
-            failed[site_value] = str(exc)
-            log.warning("Site %s failed in do_all preparation: %s", site_value, exc)
+            failed[site] = str(exc)
+            log.warning("Site %s failed in %s: %s", site, stage, exc)
+            return None
 
-    if not prepared:
-        raise RuntimeError("All per-site do_all runs failed.")
+    def prepare(site: Any) -> pd.DataFrame:
+        sub = df[df[site_col].isna() if pd.isna(site) else df[site_col] == site]
+        _, indexed = _prepare_chronos(sub.drop(columns=[site_col]), cfg, spec)
+        runner.estimator._check_index(indexed.index)
+        return indexed
 
-    pieces: list[pd.DataFrame] = []
-    models: dict[Any, Any] = {}
+    frames = {site: attempt(site, "preparation", partial(prepare, site)) for site in sites}
+    frames = {site: frame for site, frame in frames.items() if frame is not None}
+    if not frames:
+        raise RuntimeError(f"All per-site do_all runs failed. Errors: {failed}")
 
-    def collect(site: Any, output: pd.DataFrame) -> None:
-        if output is None or output.empty:
-            empty.append(site)
-            return
-        pieces.append(_attach_site(output, site_col, site))
-        models[site] = estimator
-
-    pool_frame: pd.DataFrame | None = None
-    calendar_added = False
-    site_diags: dict[str, Any] = {}
     if spec.method == "icn":
-        calendar_added = bool(spec.use_calendar)
-        pool_arg: MetPool | None = None
-        if pool_obj is not None:
-            if isinstance(pool_obj, MetPool):
-                pool_arg = pool_obj
-                pool_frame = pool_obj.df
-            else:
-                pool_arg = MetPool.from_frame(to_indexed_frame(pool_obj), met)
-                pool_frame = pool_arg.df
-        site_frames = {
-            str(sv): (add_calendar_covariates(idx) if calendar_added else idx)
-            for sv, idx in prepared
-        }
-        orig_keys = {str(sv): sv for sv, _ in prepared}
-        if len(orig_keys) != len(prepared):
+        keys = {str(site): site for site in frames}
+        if len(keys) != len(frames):
             raise ValueError("Chronos ICN requires distinct string representations of site IDs.")
-        res_map = estimator.normalise_in_context_multisite(
-            site_frames,
-            "value",
-            design=spec.design,
-            pipeline=custom_pipeline,
-            met_features=met,
-            schema="normet",
-            pool=pool_arg,
-            quantiles=spec.quantiles,
-            cross_learning=spec.cross_learning,
-            past_only_covariates=spec.past_only_covariates or None,
-        )
-        if extra := set(res_map) - set(orig_keys):
+        icn_frames = {key: runner.icn_frame(frames[site]) for key, site in keys.items()}
+        results = runner.icn_sites(icn_frames, "value")
+        if extra := set(results) - set(keys):
             raise RuntimeError(f"Unexpected ICN site(s): {extra}")
-        for key, sv in orig_keys.items():
-            try:
-                if key not in res_map:
-                    raise RuntimeError(f"Missing ICN prediction for site {sv}")
-                icn_r = res_map[key]
-                if spec.debias:
-                    from ..foundation import debias_icn_residuals
 
-                    icn_r = debias_icn_residuals(
-                        icn_r, site_frames[key], met_cols=met, pool=pool_arg, seed=spec.seed
-                    )
-                if hasattr(icn_r, "diagnostics"):
-                    site_diags[key] = icn_r.diagnostics
-                frame_out = (
-                    _icn_result_to_do_all_frame(
-                        icn_r,
-                        estimate=spec.estimate,
-                        indexed=site_frames[key],
-                    )
-                    if hasattr(icn_r, "level") and hasattr(icn_r, "spread_by_source")
-                    else icn_r.to_normet_frame(estimate=spec.estimate)
-                )
-                collect(sv, frame_out)
-            except Exception as exc:
-                if on_error == "raise":
-                    raise
-                failed[sv] = str(exc)
-                log.warning("Site %s failed in ICN: %s", sv, exc)
-    else:
-        for sv, indexed in prepared:
-            try:
-                out = estimator.deweather(
-                    indexed,
-                    "value",
-                    met_features=met,
-                    n_samples=spec.n_samples,
-                    quantiles=spec.quantiles or (0.1, 0.5, 0.9),
-                    random_state=spec.seed,
-                    schema="normet",
-                    head=spec.head,
-                    point_estimate=spec.point_estimate,
-                    burn_in=spec.burn_in,
-                    min_context=spec.min_context,
-                )
-                out.index.name = "date"
-                if log_transform:
-                    out = expm1_columns(out)
-                collect(sv, out)
-            except Exception as exc:
-                if on_error == "raise":
-                    raise
-                failed[sv] = str(exc)
-                log.warning("Site %s failed in do_all: %s", sv, exc)
+    def run(site: Any) -> pd.DataFrame:
+        if spec.method != "icn":
+            return _deweather_chronos(frames[site], cfg, runner)
+        key = str(site)
+        if key not in results:
+            raise RuntimeError(f"Missing ICN prediction for site {site}")
+        result = runner.debias(results[key], icn_frames[key])
+        site_diags[key] = result.diagnostics
+        return _icn_result_to_do_all_frame(result, estimate=spec.estimate, indexed=icn_frames[key])
+
+    for site in frames:
+        out = attempt(site, "do_all", partial(run, site))
+        if out is not None and not out.empty:
+            pieces.append(_attach_site(out, site_col, site))
+            models[site] = runner.estimator
+        elif out is not None:
+            empty.append(site)
 
     df_norm = _site_result(pieces, sites, failed, empty, on_error)
-    df_norm.attrs["chronos_run_spec"] = spec.to_manifest_dict(
-        estimator=estimator,
-        target=target,
-        pool_frame=pool_frame,
-        calendar_added=calendar_added,
-    )
+    df_norm.attrs["chronos_run_spec"] = runner.manifest(target)
     if site_diags:
         df_norm.attrs["icn_diagnostics_by_site"] = site_diags
     return (df_norm, models) if return_models else df_norm
@@ -541,8 +437,9 @@ def _decompose_multisite_chronos(
     decompose_kwargs: dict[str, Any],
     on_error: str,
 ) -> pd.DataFrame:
+    from ..analysis._decompose_adapters import _open_decomposition
+    from ..analysis._decompose_core import _resolve_config
     from ..analysis.decomposition import decompose
-    from ..foundation import ChronosEstimator
 
     _validate_site_args(df, site_col, on_error)
     sites = list(pd.unique(df[site_col]))
@@ -550,21 +447,11 @@ def _decompose_multisite_chronos(
         return pd.DataFrame()
 
     kw = {**decompose_kwargs, "n_cores": decompose_kwargs.get("n_cores", 1)}
-    model_arg = kw.pop("model", None)
-    if model_arg is None:
-        mc = dict(kw.get("model_config") or {})
-        model_path = mc.pop("model_path", None)
-        for non_ctor in ("method", "estimate", "icn_design", "pool", "cross_learning", "estimator"):
-            mc.pop(non_ctor, None)
-        estimator = (
-            ChronosEstimator.load(model_path, device=mc.get("device"))
-            if model_path is not None
-            else ChronosEstimator(**mc)
-        )
-    else:
-        estimator = model_arg
-    if getattr(estimator, "_pipeline", None) is None:
-        estimator._load_pipeline()
+    runner = _open_decomposition(
+        df.columns,
+        kw.pop("model", None),
+        _resolve_config(target=target, covariates=covariates, backend=CHRONOS_BACKEND, **kw),
+    )
 
     pieces: list[pd.DataFrame] = []
     failed: dict[Any, str] = {}
@@ -578,7 +465,7 @@ def _decompose_multisite_chronos(
                 target=target,
                 covariates=covariates,
                 backend=CHRONOS_BACKEND,
-                model=estimator,
+                model=runner.estimator,
                 **kw,
             )
             if len(res):

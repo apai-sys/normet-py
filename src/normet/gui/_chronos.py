@@ -132,11 +132,7 @@ def deweather(
     freeze_at: str | pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """De-weather via Chronos rolling deweathering or In-Context Normalisation (ICN)."""
-    from normet.foundation import (
-        MetPool,
-        add_calendar_covariates,
-        resolve_chronos_run_spec,
-    )
+    from normet.foundation import ChronosRunner, ICNDrawBank, resolve_chronos_run_spec
 
     indexed, quantiles = to_indexed_frame(df_prep), (QUANTILES if with_quantiles else (0.5,))
     method_norm = str(method).lower()
@@ -156,7 +152,7 @@ def deweather(
             "paired_mode": str(paired_mode),
             "point_estimate": str(point_estimate),
         }
-    spec, _ = resolve_chronos_run_spec(
+    spec, runtime = resolve_chronos_run_spec(
         method=method_norm,
         task_mode=task_mode,
         estimate=estimate,
@@ -173,88 +169,24 @@ def deweather(
         debias=debias if method_norm == "icn" else False,
     )
 
+    runner = ChronosRunner.open(spec, runtime)
     if spec.method == "icn":
-        df_icn = add_calendar_covariates(indexed)
-        pool_arg = (
-            MetPool.from_frame(to_indexed_frame(resample_df), met_features)
-            if resample_df is not None
-            else None
-        )
+        frame = runner.icn_frame(indexed)
         if bank_path is not None and str(bank_path):
-            from normet.foundation import ICNDrawBank
-
             tau = float(surprise_tau)
             bank = ICNDrawBank.load(bank_path)
             _check_bank(bank, indexed["value"], bank_path)
             res = bank.aggregate(schema="normet", surprise_tau=tau if tau > 0.0 else None)
-        elif save_bank is not None and str(save_bank):
-            from normet.foundation import build_icn_draw_bank
-
-            bank = build_icn_draw_bank(
-                estimator,
-                df_icn,
-                "value",
-                design=spec.design,
-                met_features=met_features,
-                schema="normet",
-                pool=pool_arg,
-                quantiles=spec.quantiles,
-            )
-            res = bank.aggregate(schema="normet")
-            bank.save(
-                Path(save_bank),
-                metadata={
-                    "chronos_run_spec": spec.to_manifest_dict(
-                        estimator=estimator,
-                        target="value",
-                        diagnostics=res.diagnostics,
-                        pool_frame=pool_arg.df if pool_arg is not None else None,
-                        calendar_added=True,
-                    )
-                },
-            )
+            res = runner.debias(res, frame)
         else:
-            res = estimator.normalise_in_context(
-                df_icn,
-                "value",
-                design=spec.design,
-                met_features=met_features,
-                pool=pool_arg,
-                quantiles=spec.quantiles,
-            )
-        if spec.debias:
-            from normet.foundation import debias_icn_residuals
-
-            res = debias_icn_residuals(res, df_icn, met_cols=list(met_features), pool=pool_arg)
+            res = runner.icn(frame, "value", save_bank=save_bank or None)
         out = res.to_normet_frame(estimate=spec.estimate)
-        diags = getattr(res, "diagnostics", None)
-        if diags is not None:
-            out.attrs["icn_diagnostics"] = diags
-        out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
-            estimator=estimator,
-            target="value",
-            diagnostics=diags,
-            pool_frame=pool_arg.df if pool_arg is not None else None,
-            calendar_added=True,
-        )
-    else:
-        out = estimator.deweather(
-            indexed,
-            "value",
-            met_features=met_features,
-            n_samples=spec.n_samples,
-            quantiles=spec.quantiles or quantiles,
-            random_state=0,
-            schema="normet",
-            head=spec.head,
-            point_estimate=spec.point_estimate,
-            burn_in=spec.burn_in,
-            min_context=spec.min_context,
-        )
-        out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
-            estimator=estimator, target="value", calendar_added=False
-        )
-    out.index.name = "date"
+        out.index.name = "date"
+        out.attrs["icn_diagnostics"] = res.diagnostics
+        out.attrs["chronos_run_spec"] = runner.manifest("value", diagnostics=res.diagnostics)
+        return out
+    out = runner.deweather(indexed, "value")
+    out.attrs["chronos_run_spec"] = runner.manifest("value", out=out)
     return out
 
 
