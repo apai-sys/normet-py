@@ -279,10 +279,13 @@ def run_scm_staggered(
             (unit, c_ts, _format_cutoff_timestamp(c_ts), u_end if u_sliced else None, pool_u)
         )
 
+    plc_run_kw = {k: v for k, v in run_kw.items() if k != "pre_holdout"}
+
     def _one(
         spec: tuple[Any, ...],
     ) -> tuple[str, Any, float, float, int, int, pd.Series, pd.DataFrame | None] | None:
         unit, cutoff, end_ts, pool, kind, key_tag = spec
+        call_kw = run_kw if kind == "real" else plc_run_kw
         try:
             syn = run_scm(
                 df=d.loc[d[date_col] <= end_ts] if end_ts is not None else df,
@@ -293,7 +296,7 @@ def run_scm_staggered(
                 cutoff_date=cutoff,
                 donors=pool,
                 scm_backend=scm_backend,
-                **run_kw,
+                **call_kw,
             )
         except Exception as e:
             log.warning(
@@ -314,9 +317,22 @@ def run_scm_staggered(
             return (kind, key_tag, stat, float("nan"), len(pre), len(post), rel, None)
         pre_r2 = float("nan")
         if len(pre) >= 2:
-            y, x = pre["observed"].to_numpy(dtype=float), pre["synthetic"].to_numpy(dtype=float)
-            ss_tot = float(np.sum((y - y.mean()) ** 2))
-            pre_r2 = 1.0 - float(np.sum((y - x) ** 2)) / ss_tot if ss_tot > 0 else float("nan")
+            y_raw = pre["observed"].to_numpy(dtype=float)
+            y_use: np.ndarray | None = None
+            err: np.ndarray | None = None
+            if "effect_holdout" in pre.columns:
+                held = pre["effect_holdout"].to_numpy(dtype=float)
+                h_mask = np.isfinite(y_raw) & np.isfinite(held)
+                if int(h_mask.sum()) >= 2:
+                    y_use, err = y_raw[h_mask], held[h_mask]
+            if y_use is None or err is None:
+                x_raw = pre["synthetic"].to_numpy(dtype=float)
+                mask = np.isfinite(y_raw) & np.isfinite(x_raw)
+                if int(mask.sum()) >= 2:
+                    y_use, err = y_raw[mask], y_raw[mask] - x_raw[mask]
+            if y_use is not None and err is not None:
+                ss_tot = float(np.sum((y_use - y_use.mean()) ** 2))
+                pre_r2 = 1.0 - float(np.sum(err**2)) / ss_tot if ss_tot > 0 else float("nan")
         return (kind, key_tag, stat, pre_r2, len(pre), len(post), rel, syn_sub)
 
     call_specs: list[tuple[Any, ...]] = [

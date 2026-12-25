@@ -803,32 +803,76 @@ def conformal_inference(
 
 
 def rmspe_ratio_test(placebo_space_out: Mapping[str, Any], cutoff_date: str) -> dict[str, Any]:
-    """Abadie's post/pre RMSPE-ratio placebo significance test."""
+    """Abadie's post/pre RMSPE-ratio placebo significance test.
+
+    When both ``treated`` and every placebo carry held-out pre-period residuals
+    (``effect_holdout`` on ``treated`` paired with ``placebo_holdout`` from
+    :func:`placebo_in_space` or an ``effect_holdout`` column on every placebo
+    DataFrame), pre-period RMSPE is computed from held-out residuals on both
+    sides to preserve permutation exchangeability.
+    """
     if "treated" not in placebo_space_out:
         raise ValueError("`placebo_space_out` must contain a 'treated' DataFrame.")
     cutoff_ts = pd.to_datetime(cutoff_date)
 
-    def _ratio(s: pd.Series) -> float:
-        pre, post = (
-            s[s.index.to_series() < cutoff_ts].dropna(),
-            s[s.index.to_series() >= cutoff_ts].dropna(),
-        )
-        if pre.empty or post.empty:
+    def _ratio(s: pd.Series, pre_override: pd.Series | None = None) -> float:
+        pre_src = pre_override if pre_override is not None else s
+        pre_arr = pre_src[pre_src.index.to_series() < cutoff_ts].to_numpy(dtype=float)
+        post_arr = s[s.index.to_series() >= cutoff_ts].to_numpy(dtype=float)
+        pre_arr = pre_arr[np.isfinite(pre_arr)]
+        post_arr = post_arr[np.isfinite(post_arr)]
+        if pre_arr.size == 0 or post_arr.size == 0:
             return np.nan
-        pre_r = float(np.sqrt(np.mean(pre.to_numpy(dtype=float) ** 2)))
-        return (
-            float(np.sqrt(np.mean(post.to_numpy(dtype=float) ** 2))) / pre_r
-            if pre_r > 0
-            else np.nan
-        )
+        pre_r = float(np.sqrt(np.mean(pre_arr**2)))
+        return float(np.sqrt(np.mean(post_arr**2))) / pre_r if pre_r > 0 else np.nan
 
-    treated_ratio = _ratio(placebo_space_out["treated"]["effect"])
+    treated_df = placebo_space_out["treated"]
+    placebos_map = placebo_space_out.get("placebos") or {}
+    holdout_map = placebo_space_out.get("placebo_holdout") or {}
+
+    def _placebo_holdout_series(u: Any, f: Any) -> pd.Series | None:
+        if u in holdout_map:
+            val = holdout_map[u]
+            return val.iloc[:, 0] if isinstance(val, pd.DataFrame) else val
+        if isinstance(f, pd.DataFrame) and "effect_holdout" in f.columns:
+            return f["effect_holdout"]
+        return None
+
+    def _placebo_effect_series(u: Any, f: pd.DataFrame) -> pd.Series:
+        if "effect" in f.columns:
+            return f["effect"]
+        if u in f.columns:
+            return f[u]
+        non_ho = [c for c in f.columns if c != "effect_holdout"]
+        return f[non_ho[0]] if non_ho else f.iloc[:, 0]
+
+    use_holdout = False
+    if "effect_holdout" in treated_df.columns:
+        tr_ho = treated_df["effect_holdout"]
+        tr_ho_pre = tr_ho[tr_ho.index.to_series() < cutoff_ts].to_numpy(dtype=float)
+        if np.isfinite(tr_ho_pre).any():
+            if not placebos_map:
+                use_holdout = True
+            else:
+                plc_ho = [_placebo_holdout_series(u, f) for u, f in placebos_map.items()]
+                if all(s is not None for s in plc_ho) and any(
+                    np.isfinite(s[s.index.to_series() < cutoff_ts].to_numpy(dtype=float)).any()
+                    for s in plc_ho
+                    if s is not None
+                ):
+                    use_holdout = True
+
+    treated_ratio = _ratio(
+        treated_df["effect"],
+        treated_df["effect_holdout"] if use_holdout else None,
+    )
     ratios = pd.Series(
         {
             u: _ratio(
-                f["effect"] if "effect" in f.columns else (f[u] if u in f.columns else f.iloc[:, 0])
+                _placebo_effect_series(u, f),
+                _placebo_holdout_series(u, f) if use_holdout else None,
             )
-            for u, f in (placebo_space_out.get("placebos") or {}).items()
+            for u, f in placebos_map.items()
         },
         name="rmspe_ratio",
     ).dropna()

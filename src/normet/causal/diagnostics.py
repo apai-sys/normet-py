@@ -18,7 +18,11 @@ __all__ = ["scm_diagnostics", "loo_weight_stability"]
 
 
 def _pre_period_fit(synthetic_df: pd.DataFrame, cutoff_ts: pd.Timestamp) -> dict[str, float]:
-    """Pre-period observed-vs-synthetic fit metrics."""
+    """Pre-period observed-vs-synthetic fit metrics.
+
+    Uses paired held-out pre-period residuals (``effect_holdout``) when present
+    and finite, falling back to in-sample ``observed - synthetic`` otherwise.
+    """
     empty = {
         "pre_n": 0,
         "pre_rmse": np.nan,
@@ -29,12 +33,22 @@ def _pre_period_fit(synthetic_df: pd.DataFrame, cutoff_ts: pd.Timestamp) -> dict
     pre = synthetic_df[synthetic_df.index < cutoff_ts]
     if pre.empty:
         return empty
-    obs, syn = pre["observed"].to_numpy(dtype=float), pre["synthetic"].to_numpy(dtype=float)
-    mask = np.isfinite(obs) & np.isfinite(syn)
-    obs, syn = obs[mask], syn[mask]
-    if obs.size == 0:
-        return empty
-    err = obs - syn
+    obs_raw = pre["observed"].to_numpy(dtype=float)
+    obs: np.ndarray | None = None
+    err: np.ndarray | None = None
+    if "effect_holdout" in pre.columns:
+        held = pre["effect_holdout"].to_numpy(dtype=float)
+        held_mask = np.isfinite(obs_raw) & np.isfinite(held)
+        if bool(held_mask.any()):
+            obs = obs_raw[held_mask]
+            err = held[held_mask]
+    if obs is None or err is None:
+        syn = pre["synthetic"].to_numpy(dtype=float)
+        mask = np.isfinite(obs_raw) & np.isfinite(syn)
+        obs, syn = obs_raw[mask], syn[mask]
+        if obs.size == 0:
+            return empty
+        err = obs - syn
     ss_tot = float(np.sum((obs - obs.mean()) ** 2))
     denom = np.abs(obs)
     valid = denom > 1e-12
