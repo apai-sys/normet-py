@@ -453,9 +453,18 @@ def test_icn_quantiles_and_to_normet_frame() -> None:
     cond_width = (valid_cond["q900"] - valid_cond["q100"]).to_numpy()
     assert float(np.median(mix_width)) >= float(np.median(cond_width))
 
-    lvl_frame = res.to_normet_frame("level")
-    assert list(lvl_frame.columns) == ["observed", "normalised", "q100", "q500", "q900"]
-    assert lvl_frame.index.name == "date"
+    frame = res.to_normet_frame()
+    names = ["q100", "q500", "q900"]
+    assert list(frame.columns) == [
+        "observed",
+        "normalised",
+        *names,
+        "paired",
+        *(f"paired_{q}" for q in names),
+    ]
+    assert frame.index.name == "date"
+    for column, series in (("normalised", res.level), ("paired", res.paired)):
+        np.testing.assert_allclose(frame[column], series.to_numpy(), equal_nan=True)
 
     assert res.paired_quantiles is not None
     assert list(res.paired_quantiles.columns) == ["q100", "q500", "q900"]
@@ -463,23 +472,20 @@ def test_icn_quantiles_and_to_normet_frame() -> None:
     assert (valid_pq["q100"] < valid_pq["q500"]).all()
     assert (valid_pq["q500"] < valid_pq["q900"]).all()
 
-    paired_frame = res.to_normet_frame("paired")
-    assert list(paired_frame.columns) == ["observed", "normalised", "q100", "q500", "q900"]
+    np.testing.assert_allclose(frame[names], res.quantiles, equal_nan=True)
     np.testing.assert_allclose(
-        paired_frame["normalised"].to_numpy(), res.paired.to_numpy(), equal_nan=True
+        frame[[f"paired_{q}" for q in names]], res.paired_quantiles, equal_nan=True
     )
 
-    # Without quantiles, paired frame keeps concise 2-column schema
+    # Without quantiles only the two estimates are left
     res_no_q = normalise_in_context(est, df, "y", design=design, pipeline=bpipe)
     assert res_no_q.paired_quantiles is None
-    assert list(res_no_q.to_normet_frame("paired").columns) == ["observed", "normalised"]
+    assert list(res_no_q.to_normet_frame().columns) == ["observed", "normalised", "paired"]
 
     with pytest.raises(TypeError, match="forecast_quantiles_batch"):
         normalise_in_context(
             est, df, "y", design=design, pipeline=FakeICLPipeline(), quantiles=(0.1, 0.5, 0.9)
         )
-    with pytest.raises(ValueError, match="estimate"):
-        res.to_normet_frame("bogus")
 
 
 def test_log_transform_icn_additive_pairing_and_guards() -> None:

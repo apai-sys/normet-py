@@ -83,7 +83,6 @@ _CONFIG_FIELDS: tuple[tuple[str, str, str, Any], ...] = (
     ("simex_replicates", "simex_nsim_spin", "int", 8),
     ("simex_autocorr", "simex_autocorr_spin", "float", 0.0),
     ("chronos_method", "chronos_norm_method", "combo", "icn"),
-    ("chronos_estimate", "chronos_norm_estimate", "combo", "level"),
     ("chronos_pairing", "chronos_norm_pairing", "combo", "auto"),
     ("chronos_point", "chronos_norm_point", "combo", "median"),
     ("chronos_log", "chronos_norm_log", "check", False),

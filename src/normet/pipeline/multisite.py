@@ -218,7 +218,7 @@ def _do_all_multisite_chronos(
             raise RuntimeError(f"Missing ICN prediction for site {site}")
         result = runner.debias(results[key], icn_frames[key])
         site_diags[key] = result.diagnostics
-        return _icn_result_to_do_all_frame(result, estimate=spec.estimate, indexed=icn_frames[key])
+        return _icn_result_to_do_all_frame(result, indexed=icn_frames[key])
 
     for site in frames:
         out = attempt(site, "do_all", partial(run, site))
@@ -447,7 +447,7 @@ def _decompose_multisite_chronos(
         return pd.DataFrame()
 
     kw = {**decompose_kwargs, "n_cores": decompose_kwargs.get("n_cores", 1)}
-    runner = _open_decomposition(
+    runner, _ = _open_decomposition(
         df.columns,
         kw.pop("model", None),
         _resolve_config(target=target, covariates=covariates, backend=CHRONOS_BACKEND, **kw),

@@ -692,7 +692,6 @@ def test_do_all_and_decompose_chronos_icn_integration(monkeypatch) -> None:
         backend="chronos",
         model_config={
             "method": "icn",
-            "estimate": "paired",
             "context_length": 48,
             "prediction_length": 24,
         },

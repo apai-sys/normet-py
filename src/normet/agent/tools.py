@@ -405,7 +405,6 @@ class Tools:
         data: str | None = None,
         example: str | None = None,
         method: str = "icn",
-        estimate: str = "level",
         task_mode: str | None = None,
         freeze_at: str | None = None,
         direction: str | None = None,
@@ -426,7 +425,12 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Zero-shot Chronos In-Context Normalisation (``normet deweather``)."""
+        """Zero-shot Chronos In-Context Normalisation (``normet deweather``).
+
+        With method='icn' the table holds the level in ``normalised`` and the
+        event-preserving estimate in ``paired``: read a trend from the first, an event
+        from the second.
+        """
         from normet.core.exceptions import ConfigError
         from normet.foundation import resolve_chronos_run_spec
 
@@ -470,7 +474,6 @@ class Tools:
             resolve_chronos_run_spec(
                 method=method,
                 task_mode=task_mode,
-                estimate=estimate,
                 model_config=mcfg,
                 covariates=met_vars,
                 variables_resample=met_vars,
@@ -501,7 +504,6 @@ class Tools:
             target=target,
             met_vars=met_vars,
             method=method,
-            estimate=estimate,
             task_mode=task_mode,
             freeze_at=freeze_at,
             direction=direction,

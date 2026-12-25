@@ -915,6 +915,7 @@ TEXTS = {
     "Meteorologically normalised {s0}": "{s0} 的气象归一化序列",
     "Observed": "观测",
     "Normalised (deweathered)": "归一化（去气象化）",
+    "Paired (keeps events)": "配对（保留事件）",
     "Uncertainty band": "不确定性带",
     "seeded (= observed)": "种子段（= 观测）",
     "Observed vs. Normalised concentration": "观测浓度与归一化浓度",

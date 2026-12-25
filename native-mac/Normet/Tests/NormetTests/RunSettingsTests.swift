@@ -347,7 +347,6 @@ struct RunSettingsTests {
         #expect(request.record.engine == "chronos" && request.record.samples == 8)
 
         model.chronosMode = "icn"
-        model.chronosEstimate = "paired"
         model.chronosLogTransform = true
         model.chronosGateSurprise = true
         model.chronosSurpriseTau = 0.5
@@ -358,7 +357,7 @@ struct RunSettingsTests {
         model.chronosModelPath = "/tmp/adapted"
         request = try #require(model.normaliseRequest())
         #expect(request.command[method + 1] == "icn")
-        #expect(request.command.contains("--estimate"))
+        #expect(!request.command.contains("--estimate"))
         #expect(request.command.contains("--log-transform"))
         #expect(request.command.contains("--surprise-tau"))
         let pairing = try #require(request.command.firstIndex(of: "--pairing"))
@@ -368,7 +367,7 @@ struct RunSettingsTests {
         #expect(request.command.contains("--debias"))
         #expect(request.command.contains("--device") && request.command.contains("mps"))
         #expect(request.command.contains("--model-path") && request.command.contains("/tmp/adapted"))
-        #expect(request.record.chronosMethod == "icn" && request.record.chronosEstimate == "paired")
+        #expect(request.record.chronosMethod == "icn")
 
         // The Methods paragraph names the zero-shot estimator and the deweather
         // call, not a fitted model.
@@ -377,7 +376,6 @@ struct RunSettingsTests {
         let estimatorArgs = ran?["load_estimator"]?["args"]?.arrayValue
         #expect(estimatorArgs?[3].arrayValue?.first?.stringValue == "temp")
         #expect(ran?["deweather"]?["method"]?.stringValue == "icn")
-        #expect(ran?["deweather"]?["estimate"]?.stringValue == "paired")
         #expect(ran?["deweather"]?["n_samples"]?.intValue == 8)
 
         // Without a met covariate there is nothing to marginalise.

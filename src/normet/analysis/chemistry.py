@@ -191,8 +191,7 @@ def _deweather_series(
             met_features=list(variables_resample) if variables_resample is not None else None,
             schema="normet",
         )
-        res = icn_res.to_normet_frame("level", include_factual=True)
-        res["paired"] = icn_res.paired.reindex(res.index).to_numpy(dtype=float)
+        res = icn_res.to_normet_frame(include_factual=True)
     elif method == "world_model" or str(backend).lower() == "world_model":
         from ..world_model.latent_wm import WorldModelConfig, fit_world_model
         from .normalise import _world_model_met_cols

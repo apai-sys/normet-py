@@ -356,11 +356,9 @@ def test_chronos_gui_helpers_icn_and_save_load(monkeypatch, tmp_path):
             "ws": np.linspace(1.0, 5.0, 72),
         }
     )
-    out = _chronos.deweather(
-        est, df_prep, ["ws"], with_quantiles=True, n_samples=2, method="icn", estimate="paired"
-    )
+    out = _chronos.deweather(est, df_prep, ["ws"], with_quantiles=True, n_samples=2, method="icn")
     assert out.index.name == "date"
-    assert {"observed", "normalised", "q100", "q500", "q900"} <= set(out.columns)
+    assert {"observed", "normalised", "q100", "q900", "paired", "paired_q100"} <= set(out.columns)
 
     # The raw draws survive the run: saved once, re-aggregated without a model pass.
     bank = tmp_path / "draws.json.gz"
@@ -371,7 +369,6 @@ def test_chronos_gui_helpers_icn_and_save_load(monkeypatch, tmp_path):
         with_quantiles=True,
         n_samples=2,
         method="icn",
-        estimate="paired",
         save_bank=bank,
     )
     assert bank.exists()
@@ -382,10 +379,10 @@ def test_chronos_gui_helpers_icn_and_save_load(monkeypatch, tmp_path):
         with_quantiles=True,
         n_samples=2,
         method="icn",
-        estimate="paired",
         bank_path=bank,
     )
-    assert np.allclose(saved_out["normalised"], loaded_out["normalised"], equal_nan=True)
+    for column in ("normalised", "paired", "q100", "paired_q900"):
+        assert np.allclose(saved_out[column], loaded_out[column], equal_nan=True), column
     with pytest.raises(ValueError, match="require method='icn'"):
         _chronos.deweather(est, df_prep, ["ws"], False, method="deweather", save_bank=bank)
 
@@ -437,12 +434,11 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     # 2. Normalise ICN controls: hidden on flaml, visible on chronos (defaults to ICN-v1), forwards options
     assert not w._chronos_norm_box.isHidden()
     assert w.chronos_norm_method.currentText() == "icn"
-    assert w.chronos_norm_estimate.isEnabled() and w.chronos_norm_log.isEnabled()
+    assert w.chronos_norm_pairing.isEnabled() and w.chronos_norm_log.isEnabled()
     w.chronos_norm_method.setCurrentText("deweather")
-    assert not w.chronos_norm_estimate.isEnabled()
+    assert not w.chronos_norm_pairing.isEnabled()
     w.chronos_norm_method.setCurrentText("icn")
-    assert w.chronos_norm_estimate.isEnabled() and w.chronos_norm_log.isEnabled()
-    w.chronos_norm_estimate.setCurrentText("paired")
+    assert w.chronos_norm_pairing.isEnabled() and w.chronos_norm_log.isEnabled()
     w.chronos_norm_log.setChecked(True)
     assert w.chronos_norm_pairing.isEnabled() and w.chronos_norm_point.isEnabled()
     w.chronos_norm_pairing.setCurrentText("rank")
@@ -454,13 +450,20 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     def _fake_dw(est, df_prep, met, with_q, n_samp, **kw):
         seen_norm.update(met=met, with_q=with_q, n_samp=n_samp, **kw)
         idx = pd.date_range("2024-01-01", periods=10, freq="h")
-        return pd.DataFrame({"observed": np.ones(10), "normalised": np.ones(10) * 2.0}, index=idx)
+        out = pd.DataFrame({"observed": 1.0, "normalised": 2.0, "paired": 3.0}, index=idx)
+        out.attrs["icn_diagnostics"] = {}
+        return out
 
     monkeypatch.setattr(_chronos, "deweather", _fake_dw)
     w._run_normalise()
     _wait(qapp, w.runner)
+    # The figure draws both estimates, each under its own name.
+    lines = w.tab_norm.canvas.figure.axes[0].get_lines()
+    drawn = {line.get_label(): float(np.mean(line.get_ydata())) for line in lines}
+    assert drawn["Normalised (deweathered)"] == 2.0
+    assert drawn["Paired (keeps events)"] == 3.0
     assert seen_norm["method"] == "icn"
-    assert seen_norm["estimate"] == "paired"
+    assert "estimate" not in seen_norm
     assert seen_norm["log_transform"] is True
     # The pairing and point estimate reach ICNDesign as overrides; the debias
     # pass is what the checkbox asks for, not a hidden default.
@@ -569,7 +572,7 @@ def test_gui_bank_reaggregation_passes_surprise_tau(monkeypatch, tmp_path):
             index = pd.DatetimeIndex(["2024-01-03"])
             return SimpleNamespace(
                 diagnostics={},
-                to_normet_frame=lambda estimate: pd.DataFrame(
+                to_normet_frame=lambda: pd.DataFrame(
                     {"observed": [1.0], "normalised": [1.0]}, index=index
                 ),
             )

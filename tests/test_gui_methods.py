@@ -352,7 +352,6 @@ def test_the_paragraph_names_the_deweathering_engine(key, call, needle_en, needl
             {
                 "args": [None, None, ["ws", "temp"], None, 5],
                 "method": "icn",
-                "estimate": "paired",
             },
             "in-context normalisation",
             "上下文内归一化",

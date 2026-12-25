@@ -570,7 +570,8 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
 而\emph{水平}估计就是反事实天气下的预报。把预报误差这样消掉还给出第二个估计——
 \emph{成对}估计：观测值按该锚点“反事实减事实”的响应移动——默认在 $\log(1+x)$ 空间里，
 接近零时是加性的，量级大时近似比值——排放事件因此保持观测到的幅度，不随天气响应一起
-缩水。设计轴如下：
+缩水。结果同时给出两者：水平估计在 \code{normalised} 列，成对估计在 \code{paired} 列，与其他
+后端一致；趋势看前者，事件看后者。设计轴如下：
 \begin{description}\nosep
   \item[pool] \code{record\_pointwise}（逐时独立抽）、\code{record\_trajectory}（默认；
         连续块，保住气象的联合结构）或 \code{climatology}（起点落在预报日序前后 15 天
@@ -984,8 +985,8 @@ HYSPLIT（NOAA ARL）。
         分块}）、\code{ox\_invariant}（O\textsubscript{3}、\NOtwo{}、NO 列与单位）和
         \code{regime\_conditioned}（前体物勾选表）之间切换；标准引擎另有\emph{控制变量}
         和\emph{分块重采样}（independent 或 markov，及块长）。载入 Chronos 后，
-        \emph{Chronos 模式}（\code{deweather} 或 \code{icn}）再加 ICN 估计
-        （\code{level} 或 \code{paired}）、对数空间开关、\emph{意外 tau}，以及带
+        \emph{Chronos 模式}（\code{deweather} 或 \code{icn}）再加 ICN
+        配对方式、对数空间开关、\emph{意外 tau}，以及带
         Save\dots/Load\dots\ 按钮的\emph{抽样库}一行。
   \item[分解] 排放或气象；\emph{引擎}可选 \code{standard} 或 \code{icn}（后者用于
         Chronos），另有\emph{成对交互}复选框；气象分解还有归因方式和分组
@@ -1260,9 +1261,9 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 
 \emph{Chronos 模式}决定“运行归一化”按钮跑什么：\code{deweather}（原来的零样本边缘化）或
 \code{icn}（上下文内归一化，第~\ref{sec:icntheory}~节）。选 \code{icn} 时，本页多出
-\emph{ICN 估计}（\code{level} 或保住事件的 \code{paired}）、对数空间复选框、
+\emph{ICN 配对方式}、对数空间复选框、
 \emph{意外 tau} 和\emph{抽样库}一行。运行用的是冻结的 ICN-v1 预置，上下文和预测长度取自
-检查点，重抽样次数就是本页的\emph{样本数}。\emph{Save\dots} 把
+检查点，重抽样次数就是本页的\emph{样本数}。图上同时画出水平估计和成对估计，表里两列都有。\emph{Save\dots} 把
 这次运行的原始抽样写成 gzip 压缩的 JSON；\emph{Load\dots} 不再跑模型，而是重新聚合一个
 已存的抽样库——这是纯 CPU 的路径，也是在另一个意外 tau 下重新导出序列的办法（微调框显示
 0 即沿用抽样库里存的值）。
@@ -2079,7 +2080,7 @@ normet do-all my1.csv --target NO2 --normalise-method dml --control-variates \
     --block-mode markov --block-hours 6 --covariates ... --out dw_dml.csv
 normet cv my1.csv --target NO2 --covariates ... --n-splits 5 --out cv.csv
 normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --out dw.csv
-normet deweather site.csv --target PM2.5 --method icn --estimate paired \
+normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --method icn \
     --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
 normet normalise-ox site.csv --o3-col O3 --no2-col NO2 --no-col NO \
     --covariates t2m,blh,ws --out ox.csv
@@ -2105,7 +2106,7 @@ normet info                     # version and the backends installed
 命令 & 作用 \\
 \midrule
 \code{do-all} & 准备、训练、归一化；\code{--normalise-method dml}、\code{--control-variates}、\code{--block-mode markov} \\
-\code{deweather} & Chronos 零样本去气象化；\code{--method icn}、\code{--estimate}、\code{--surprise-tau}、\code{--save-bank}/\code{--bank} \\
+\code{deweather} & Chronos 零样本去气象化；\code{--method icn}、\code{--surprise-tau}、\code{--save-bank}/\code{--bank} \\
 \code{normalise-ox}, \code{normalise-regime} & 守恒 O\textsubscript{x} 与前体物体制去气象化 \\
 \code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & 排放/气象分解、上下文内分组 Shapley、二阶交互分解 \\
 \code{scm} & 合成控制；后端 \code{ascm}、\code{sdid}、\code{did}、\code{mcnnm}、\code{robust}、\code{deweathered}、\code{transport}、\code{chronos} \\

@@ -320,8 +320,6 @@ def test_start_tools_check_their_arguments(tools, tmp_path):
         tools.start_deweather("NO2", [], example="my1")
     with pytest.raises(ValueError, match="method"):
         tools.start_deweather("NO2", ["ws"], example="my1", method="bogus")
-    with pytest.raises(ValueError, match="estimate"):
-        tools.start_deweather("NO2", ["ws"], example="my1", estimate="bogus")
 
     # Command assembly for start_deweather without actually running chronos in CI
     tools.store.submit = lambda kind, argv, label="": {
@@ -334,12 +332,11 @@ def test_start_tools_check_their_arguments(tools, tmp_path):
         ["ws", "temp"],
         example="my1",
         method="icn",
-        estimate="paired",
         log_transform=True,
         n_samples=3,
     )
     assert "job-dw" in msg and "deweather" in msg
-    assert "--method icn" in msg and "--estimate paired" in msg
+    assert "--method icn" in msg and "--estimate" not in msg
     assert "--log-transform" in msg and "--out normalised.csv" in msg
 
     df = _normalised(24 * 40).reset_index(names="date")

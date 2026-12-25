@@ -13,8 +13,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   Qt GUI, and MCP (`start_deweather`) now resolve Chronos/ICN settings through
   `normet.foundation.resolve_chronos_run_spec`, enforcing explicit task regimes
   (`historical_deweather`, `origin_forecast`, `pre_intervention_frozen` with
-  `freeze_at`) and rejecting conflicting method, pool, estimate, or transform
-  options with `ConfigError`.
+  `freeze_at`) and rejecting conflicting method, pool or transform options with `ConfigError`.
 - **Chronos & draw-bank provenance manifests.** `normet deweather`, Chronos
   `normet do-all`, and `ICNDrawBank.save` now publish atomic, SHA-256
   checksummed `.provenance.json` manifests (recording model identity/revision,
@@ -56,6 +55,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   is now always the level with the weather averaged out, as for trees, and `paired=True` adds a
   `paired` column with each hour's own residual put back. `qNNN` belong to `normalised` and
   `paired_qNNN` to `paired`. An hour without its own weather keeps `normalised`.
+- **Breaking: ICN results always hold both estimates.** `estimate="paired"` used to put the
+  paired estimate in `normalised` and `qNNN`, and the command line and the GUI wrote no other
+  sign of it. `normalised` is now always the level and `paired`, with `paired_qNNN`, the
+  event-preserving estimate, in `do_all`, `do_all_multisite`, `normet deweather`, the MCP tool
+  and both desktop apps. The option is gone from all of them, and from
+  `ICNResult.to_normet_frame`: passing it to the first three is an error that names the
+  `paired` column. Runs that did not set it keep their numbers and gain columns. In a
+  decomposition `estimate` still chooses which of the two is attributed.
 - **`do_all` returns `paired` by default** for tree and world models, as the cross-fitted and
   DML routes already did (`paired=False` leaves it out). Read an event from it: on twelve
   simulated records with a 45-day event of -30%, the mean absolute error of the estimated change

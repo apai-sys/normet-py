@@ -119,7 +119,6 @@ def deweather(
     n_samples: int = DEFAULT_SAMPLES,
     *,
     method: str = "icn",
-    estimate: str = "level",
     log_transform: bool = False,
     surprise_tau: float = 0.0,
     save_bank: str | Path | None = None,
@@ -155,7 +154,6 @@ def deweather(
     spec, runtime = resolve_chronos_run_spec(
         method=method_norm,
         task_mode=task_mode,
-        estimate=estimate,
         model_config=mcfg,
         covariates=met_features,
         variables_resample=met_features,
@@ -180,7 +178,7 @@ def deweather(
             res = runner.debias(res, frame)
         else:
             res = runner.icn(frame, "value", save_bank=save_bank or None)
-        out = res.to_normet_frame(estimate=spec.estimate)
+        out = res.to_normet_frame()
         out.index.name = "date"
         out.attrs["icn_diagnostics"] = res.diagnostics
         out.attrs["chronos_run_spec"] = runner.manifest("value", diagnostics=res.diagnostics)

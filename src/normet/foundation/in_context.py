@@ -674,26 +674,26 @@ class ICNResult:
     conditional_quantiles: pd.DataFrame | None = None
     paired_conditional_quantiles: pd.DataFrame | None = None
 
-    def to_normet_frame(
-        self, estimate: str = "level", *, include_factual: bool = False
-    ) -> pd.DataFrame:
-        """Convert the result onto :func:`normet.normalise`'s ``observed/normalised/qNNN`` schema."""
-        if estimate not in ("level", "paired"):
-            raise ValueError(f"estimate must be 'level' or 'paired', got {estimate!r}")
+    def to_normet_frame(self, *, include_factual: bool = False) -> pd.DataFrame:
+        """The result in the column layout every backend shares.
+
+        ``normalised`` and ``qNNN`` hold the level and its quantiles, ``paired`` and
+        ``paired_qNNN`` the event-preserving estimate and its quantiles.
+        """
         if self.observed is None:
             raise ValueError("ICNResult has no `observed` series to build a normet frame")
         idx = self.observed.index
         out = pd.DataFrame(
-            {
-                "observed": self.observed.to_numpy(),
-                "normalised": (self.level if estimate == "level" else self.paired).to_numpy(),
-            },
+            {"observed": self.observed.to_numpy(), "normalised": self.level.to_numpy()},
             index=pd.Index(idx, name="date"),
         )
-        q_src = self.quantiles if estimate == "level" else self.paired_quantiles
-        if q_src is not None:
-            for col in q_src.columns:
-                out[col] = q_src[col].reindex(idx).to_numpy()
+        if self.quantiles is not None:
+            for col in self.quantiles.columns:
+                out[col] = self.quantiles[col].reindex(idx).to_numpy()
+        out["paired"] = self.paired.to_numpy()
+        if self.paired_quantiles is not None:
+            for col in self.paired_quantiles.columns:
+                out[f"paired_{col}"] = self.paired_quantiles[col].reindex(idx).to_numpy()
         if include_factual and self.factual is not None:
             out["factual"] = self.factual.reindex(idx).to_numpy()
         return out
