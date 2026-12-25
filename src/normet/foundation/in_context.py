@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import json
@@ -14,7 +15,12 @@ from typing import Any, NamedTuple, Protocol, TypeVar, runtime_checkable
 import numpy as np
 import pandas as pd
 
-from ._quantile_math import mixture_quantiles, quantile_grid_mean, quantile_grid_std
+from ._quantile_math import (
+    eval_quantile_function,
+    mixture_quantiles,
+    quantile_grid_mean,
+    quantile_grid_std,
+)
 from .estimator import _qname
 
 __all__ = [
@@ -38,6 +44,13 @@ __all__ = [
 
 _T = TypeVar("_T")
 _DEFAULT_DIST_QUANTILES: tuple[float, ...] = (0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95)
+#: Levels that describe each draw's predictive law, whatever quantiles are asked for: every 0.05,
+#: closer together in the tails, where a coarse grid misplaces the quantiles of a skewed law.
+_FAN_QUANTILES: tuple[float, ...] = (
+    *(0.001, 0.005, 0.01, 0.02, 0.03),
+    *(round(0.05 * k, 2) for k in range(1, 20)),
+    *(0.97, 0.98, 0.99, 0.995, 0.999),
+)
 _CALENDAR_COLS = frozenset(("hour_sin", "hour_cos", "dow_sin", "dow_cos", "doy_sin", "doy_cos"))
 
 
@@ -644,8 +657,9 @@ class _DirResult:
     anchor_values: dict[int, list[float]]
     mc_vars: dict[int, list[float]]
     low_support: list[tuple[int, float]]
-    quantile_draws: dict[float, dict[int, list[tuple[float, int]]]]
-    paired_quantile_draws: dict[float, dict[int, list[tuple[float, int]]]]
+    #: Per hour one ``(draws, fan levels)`` block per anchor, in the order of ``level_draws``.
+    quantile_draws: dict[int, list[np.ndarray]]
+    paired_quantile_draws: dict[int, list[np.ndarray]]
     factual_errors: dict[int, list[float]]
     factual_draws: dict[int, list[tuple[float, int]]]
     n_anchors_candidate: int = 0
@@ -655,6 +669,7 @@ class _DirResult:
     observed_support_scores: list[dict[str, Any]] = field(default_factory=list)
     sampled_draws_meta: list[dict[str, Any]] = field(default_factory=list)
     gap_imputations: int = 0
+    fan_levels: tuple[float, ...] = ()
 
 
 @dataclass
@@ -923,7 +938,7 @@ class ICNDrawBank:
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": 2,
+            "version": 3,
             "index_iso": [ts.isoformat() for ts in self.index],
             "index_tz": str(self.index.tz) if self.index.tz is not None else None,
             "index_freq": self.index.freqstr,
@@ -940,7 +955,7 @@ class ICNDrawBank:
         }
         manifest_meta: dict[str, Any] = {
             "kind": "icn_draw_bank",
-            "bank_version": 2,
+            "bank_version": 3,
             "target": self.target,
             "n_rows": int(len(self.index)),
             "design": dict(self.design.__dict__),
@@ -1047,6 +1062,32 @@ def _dec_vals(m: Mapping[str, Any]) -> dict[int, list[float]]:
     return {int(h): [_restore_float(v) for v in vals] for h, vals in m.items()}
 
 
+def _enc_fans(m: Mapping[int, list[np.ndarray]]) -> dict[str, str]:
+    """Base64 of each hour's ``(draws, levels)`` array, as little-endian doubles."""
+    return {
+        str(h): base64.b64encode(np.concatenate(blocks).astype("<f8").tobytes()).decode("ascii")
+        for h, blocks in m.items()
+    }
+
+
+def _dec_fans(m: Mapping[str, str], n_levels: int) -> dict[int, list[np.ndarray]]:
+    return {
+        int(h): [np.frombuffer(base64.b64decode(raw), dtype="<f8").reshape(-1, n_levels)]
+        for h, raw in m.items()
+    }
+
+
+def _dec_fans_v2(m: Mapping[str, Any]) -> tuple[tuple[float, ...], dict[int, list[np.ndarray]]]:
+    """Read a version 2 bank, which holds only the levels that were requested for it."""
+    by_level = {float(q): _dec_pairs(hm) for q, hm in m.items()}
+    levels = tuple(sorted(by_level))
+    hours = by_level[levels[0]] if levels else {}
+    return levels, {
+        h: [np.array([[v for v, _ in by_level[q][h]] for q in levels], dtype=float).T]
+        for h in hours
+    }
+
+
 def _dir_to_json(r: _DirResult) -> dict[str, Any]:
     return {
         "level_draws": _enc_pairs(r.level_draws),
@@ -1055,10 +1096,9 @@ def _dir_to_json(r: _DirResult) -> dict[str, Any]:
         "anchor_values": _enc_vals(r.anchor_values),
         "mc_vars": _enc_vals(r.mc_vars),
         "low_support": [[int(a), _sanitise_float(x)] for a, x in r.low_support],
-        "quantile_draws": {str(q): _enc_pairs(hm) for q, hm in r.quantile_draws.items()},
-        "paired_quantile_draws": {
-            str(q): _enc_pairs(hm) for q, hm in r.paired_quantile_draws.items()
-        },
+        "fan_levels": list(r.fan_levels),
+        "quantile_draws": _enc_fans(r.quantile_draws),
+        "paired_quantile_draws": _enc_fans(r.paired_quantile_draws),
         "factual_errors": _enc_vals(r.factual_errors),
         "factual_draws": _enc_pairs(r.factual_draws),
         "n_anchors_candidate": int(r.n_anchors_candidate),
@@ -1087,6 +1127,13 @@ def _dir_from_json(d: Mapping[str, Any]) -> _DirResult:
         }
         for entry in d.get("observed_support_scores", [])
     ]
+    if "fan_levels" in d:
+        levels = tuple(float(q) for q in d["fan_levels"])
+        fans = _dec_fans(d["quantile_draws"], len(levels))
+        paired_fans = _dec_fans(d["paired_quantile_draws"], len(levels))
+    else:
+        levels, fans = _dec_fans_v2(d["quantile_draws"])
+        _, paired_fans = _dec_fans_v2(d["paired_quantile_draws"])
     return _DirResult(
         level_draws=_dec_pairs(d["level_draws"]),
         paired_draws=_dec_pairs(d["paired_draws"]),
@@ -1094,10 +1141,9 @@ def _dir_from_json(d: Mapping[str, Any]) -> _DirResult:
         anchor_values=_dec_vals(d["anchor_values"]),
         mc_vars=_dec_vals(d["mc_vars"]),
         low_support=low_support,
-        quantile_draws={float(q): _dec_pairs(hm) for q, hm in d["quantile_draws"].items()},
-        paired_quantile_draws={
-            float(q): _dec_pairs(hm) for q, hm in d["paired_quantile_draws"].items()
-        },
+        quantile_draws=fans,
+        paired_quantile_draws=paired_fans,
+        fan_levels=levels,
         factual_errors=_dec_vals(d.get("factual_errors", {})),
         factual_draws=_dec_pairs(d.get("factual_draws", {})),
         n_anchors_candidate=n_cand,
@@ -1401,7 +1447,8 @@ def _design_hash(design: ICNDesign) -> str:
     ]
 
 
-def _resolve_dist_quantiles(pipeline: Any) -> tuple[float, ...]:
+def _native_quantiles(pipeline: Any) -> tuple[float, ...] | None:
+    """The levels the pipeline forecasts at, or ``None`` where it does not say."""
     est = getattr(pipeline, "estimator", None)
     src = getattr(est, "_quantiles", None)
     if src is None and est is not None and hasattr(est, "quantile_levels"):
@@ -1412,7 +1459,7 @@ def _resolve_dist_quantiles(pipeline: Any) -> tuple[float, ...]:
         cleaned = tuple(sorted({float(q) for q in src if 0.0 <= float(q) <= 1.0}))
         if len(cleaned) >= 2:
             return cleaned
-    return _DEFAULT_DIST_QUANTILES
+    return None
 
 
 def _trapezoidal_quantile_mean(q_vals: np.ndarray, q_levels: np.ndarray) -> np.ndarray:
@@ -1495,8 +1542,7 @@ def _rank_transport_anchor(
     return out
 
 
-def _empty_dir_result(quantiles: tuple[float, ...] | None) -> _DirResult:
-    qs = quantiles or ()
+def _empty_dir_result(fan_levels: tuple[float, ...]) -> _DirResult:
     return _DirResult(
         level_draws={},
         paired_draws={},
@@ -1504,10 +1550,11 @@ def _empty_dir_result(quantiles: tuple[float, ...] | None) -> _DirResult:
         anchor_values={},
         mc_vars={},
         low_support=[],
-        quantile_draws={q: {} for q in qs},
-        paired_quantile_draws={q: {} for q in qs},
+        quantile_draws={},
+        paired_quantile_draws={},
         factual_errors={},
         factual_draws={},
+        fan_levels=fan_levels,
     )
 
 
@@ -1524,8 +1571,8 @@ def _mirror_dir_result(r: _DirResult, n: int) -> _DirResult:
         anchor_values=_mirror_map(r.anchor_values, n),
         mc_vars=_mirror_map(r.mc_vars, n),
         low_support=[(n - 1 - a, x) for a, x in r.low_support],
-        quantile_draws={q: _mirror_map(hm, n) for q, hm in r.quantile_draws.items()},
-        paired_quantile_draws={q: _mirror_map(hm, n) for q, hm in r.paired_quantile_draws.items()},
+        quantile_draws=_mirror_map(r.quantile_draws, n),
+        paired_quantile_draws=_mirror_map(r.paired_quantile_draws, n),
         factual_errors=_mirror_map(r.factual_errors, n),
         factual_draws=_mirror_map(r.factual_draws, n),
         n_anchors_candidate=r.n_anchors_candidate,
@@ -1538,6 +1585,7 @@ def _mirror_dir_result(r: _DirResult, n: int) -> _DirResult:
         ],
         sampled_draws_meta=list(r.sampled_draws_meta),
         gap_imputations=r.gap_imputations,
+        fan_levels=r.fan_levels,
     )
 
 
@@ -1545,18 +1593,6 @@ def _merge_list_map(a: dict[int, list[Any]], b: dict[int, list[Any]]) -> dict[in
     out = {h: list(v) for h, v in a.items()}
     for h, vals in b.items():
         out.setdefault(h, []).extend(vals)
-    return out
-
-
-def _merge_nested_map(
-    a: dict[float, dict[int, list[tuple[float, int]]]],
-    b: dict[float, dict[int, list[tuple[float, int]]]],
-) -> dict[float, dict[int, list[tuple[float, int]]]]:
-    out = {q: {h: list(v) for h, v in hm.items()} for q, hm in a.items()}
-    for q, hm in b.items():
-        dst = out.setdefault(q, {})
-        for h, vals in hm.items():
-            dst.setdefault(h, []).extend(vals)
     return out
 
 
@@ -1578,10 +1614,8 @@ def _merge_dir_results(fwd: _DirResult, revr: _DirResult, n: int) -> _DirResult:
         anchor_values=_merge_list_map(fwd.anchor_values, rev.anchor_values),
         mc_vars=_merge_list_map(fwd.mc_vars, rev.mc_vars),
         low_support=[*fwd.low_support, *rev.low_support],
-        quantile_draws=_merge_nested_map(fwd.quantile_draws, rev.quantile_draws),
-        paired_quantile_draws=_merge_nested_map(
-            fwd.paired_quantile_draws, rev.paired_quantile_draws
-        ),
+        quantile_draws=_merge_list_map(fwd.quantile_draws, rev.quantile_draws),
+        paired_quantile_draws=_merge_list_map(fwd.paired_quantile_draws, rev.paired_quantile_draws),
         factual_errors=_merge_list_map(fwd.factual_errors, rev.factual_errors),
         factual_draws=_merge_list_map(fwd.factual_draws, rev.factual_draws),
         n_anchors_candidate=fwd.n_anchors_candidate + rev.n_anchors_candidate,
@@ -1591,64 +1625,55 @@ def _merge_dir_results(fwd: _DirResult, revr: _DirResult, n: int) -> _DirResult:
         observed_support_scores=[*fwd.observed_support_scores, *rev.observed_support_scores],
         sampled_draws_meta=[*fwd.sampled_draws_meta, *rev.sampled_draws_meta],
         gap_imputations=fwd.gap_imputations + rev.gap_imputations,
+        fan_levels=fwd.fan_levels,
     )
 
 
-def _mixture_quantile_map(
-    q_map: dict[float, dict[int, list[tuple[float, int]]]],
+def _quantile_frames(
+    fans: Mapping[int, list[np.ndarray]],
+    merged: _DirResult,
     req_qs: tuple[float, ...],
-    n: int,
     index: pd.DatetimeIndex,
-    lead_tau: float,
-    *,
-    factual_errors: dict[int, list[float]] | None = None,
-    surprise_tau: float = 0.0,
-) -> tuple[pd.DataFrame, np.ndarray]:
-    """Compute predictive mixture quantiles across weather draws & anchors plus conditional model SD."""
-    sorted_qs = tuple(sorted(req_qs))
-    ql_arr = np.asarray(sorted_qs, dtype=float)
-    tq_arr = np.asarray(req_qs, dtype=float)
-    out = np.full((len(req_qs), n), np.nan, dtype=float)
-    model_sd = np.full(n, np.nan, dtype=float)
+    design: ICNDesign,
+) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
+    """Mixture quantiles over draws and anchors, their conditional summary, and the model SD.
 
-    first_q = sorted_qs[0]
-    for h, first_draws in q_map.get(first_q, {}).items():
-        if not first_draws:
-            continue
-        m = len(first_draws)
-        # Assemble (M, len(sorted_qs), 1)
-        mat = np.empty((m, len(sorted_qs), 1), dtype=float)
-        ok_shape = True
-        for qi, q in enumerate(sorted_qs):
-            draws_q = q_map.get(q, {}).get(h)
-            if draws_q is None or len(draws_q) != m:
-                ok_shape = False
-                break
-            mat[:, qi, 0] = [v for v, _ in draws_q]
-        if not ok_shape:
-            continue
-        leads = [lead for _, lead in first_draws]
+    Both are read at ``req_qs`` off the fan each draw was stored with, so a quantile does not
+    depend on which others were requested with it.
+    """
+    levels, targets = np.asarray(merged.fan_levels, dtype=float), np.asarray(req_qs, dtype=float)
+    mix, cond = (np.full((len(req_qs), len(index)), np.nan) for _ in range(2))
+    model_sd = np.full(len(index), np.nan)
+    for h, blocks in fans.items():
+        fan = np.concatenate(blocks)[:, :, None]  # (draws, levels, 1)
+        leads, errors = [lead for _, lead in merged.level_draws[h]], merged.factual_errors.get(h)
+        at_targets = eval_quantile_function(fan, levels, targets)[:, :, 0]
+        for i in range(len(req_qs)):
+            cond[i, h] = _aggregate(
+                list(zip(at_targets[:, i], leads, strict=True)),
+                design.aggregate,
+                design.lead_tau,
+                surprise_errors=errors,
+                surprise_tau=design.surprise_tau,
+            )
         w = _draw_weights(
-            leads,
-            lead_tau,
-            surprise_errors=factual_errors.get(h) if factual_errors is not None else None,
-            surprise_tau=surprise_tau,
+            leads, design.lead_tau, surprise_errors=errors, surprise_tau=design.surprise_tau
         )
-        fin_draw = np.all(np.isfinite(mat[:, :, 0]), axis=1) & np.isfinite(w) & (w > 0.0)
-        if not bool(fin_draw.any()):
+        ok = np.all(np.isfinite(fan[:, :, 0]), axis=1) & np.isfinite(w) & (w > 0.0)
+        if not bool(ok.any()):
             continue
-        mat_f = mat[fin_draw]
-        w_f = w[fin_draw]
-        w_f = w_f / float(w_f.sum())
-        if len(sorted_qs) >= 2:
-            mat_f = _enforce_monotone_quantiles(mat_f, ql_arr)
-            cond_sd = quantile_grid_std(mat_f, ql_arr, n_grid=128)[:, 0]
-            model_sd[h] = float(np.sqrt(np.sum(w_f * (cond_sd**2))))
-        mix = mixture_quantiles(mat_f, ql_arr, tq_arr, weights=w_f)[:, 0]
-        out[:, h] = mix
-
-    frame = pd.DataFrame({_qname(q): out[i] for i, q in enumerate(req_qs)}, index=index)
-    return frame, model_sd
+        fan, w = fan[ok], w[ok] / float(w[ok].sum())
+        if len(levels) >= 2:
+            fan = _enforce_monotone_quantiles(fan, levels)
+            sd = quantile_grid_std(fan, levels, n_grid=128)[:, 0]
+            model_sd[h] = float(np.sqrt(np.sum(w * sd**2)))
+        mix[:, h] = mixture_quantiles(fan, levels, targets, weights=w)[:, 0]
+    names = [_qname(q) for q in req_qs]
+    return (
+        pd.DataFrame(dict(zip(names, mix, strict=True)), index=index),
+        pd.DataFrame(dict(zip(names, cond, strict=True)), index=index),
+        model_sd,
+    )
 
 
 def _summarize_support(merged: _DirResult) -> dict[str, Any]:
@@ -1684,33 +1709,6 @@ def _summarize_support(merged: _DirResult) -> dict[str, Any]:
             "source_dates": source_dates,
         },
     }
-
-
-def _aggregate_quantile_map(
-    q_map: dict[float, dict[int, list[tuple[float, int]]]],
-    req_qs: tuple[float, ...],
-    n: int,
-    index: pd.DatetimeIndex,
-    aggregate_mode: str,
-    lead_tau: float,
-    *,
-    factual_errors: dict[int, list[float]] | None = None,
-    surprise_tau: float = 0.0,
-) -> pd.DataFrame:
-    data: dict[str, np.ndarray] = {}
-    for q in req_qs:
-        arr = np.full(n, np.nan)
-        for h, draws in q_map.get(q, {}).items():
-            if draws:
-                arr[h] = _aggregate(
-                    draws,
-                    aggregate_mode,
-                    lead_tau,
-                    surprise_errors=factual_errors.get(h) if factual_errors is not None else None,
-                    surprise_tau=surprise_tau,
-                )
-        data[_qname(q)] = arr
-    return pd.DataFrame(data, index=index)
 
 
 def _assemble_icn_result(
@@ -1775,43 +1773,11 @@ def _assemble_icn_result(
     pq_frame: pd.DataFrame | None = None
     cond_pq_frame: pd.DataFrame | None = None
     if req_qs is not None:
-        q_frame, model_sd = _mixture_quantile_map(
-            merged.quantile_draws,
-            req_qs,
-            n,
-            index,
-            design.lead_tau,
-            factual_errors=merged.factual_errors,
-            surprise_tau=design.surprise_tau,
+        q_frame, cond_q_frame, model_sd = _quantile_frames(
+            merged.quantile_draws, merged, req_qs, index, design
         )
-        cond_q_frame = _aggregate_quantile_map(
-            merged.quantile_draws,
-            req_qs,
-            n,
-            index,
-            design.aggregate,
-            design.lead_tau,
-            factual_errors=merged.factual_errors,
-            surprise_tau=design.surprise_tau,
-        )
-        pq_frame, _ = _mixture_quantile_map(
-            merged.paired_quantile_draws,
-            req_qs,
-            n,
-            index,
-            design.lead_tau,
-            factual_errors=merged.factual_errors,
-            surprise_tau=design.surprise_tau,
-        )
-        cond_pq_frame = _aggregate_quantile_map(
-            merged.paired_quantile_draws,
-            req_qs,
-            n,
-            index,
-            design.aggregate,
-            design.lead_tau,
-            factual_errors=merged.factual_errors,
-            surprise_tau=design.surprise_tau,
+        pq_frame, cond_pq_frame, _ = _quantile_frames(
+            merged.paired_quantile_draws, merged, req_qs, index, design
         )
 
     covered_mask = contrib_arr > 0
@@ -1853,6 +1819,7 @@ def _assemble_icn_result(
         "quantile_semantics": {
             "quantiles": "predictive_mixture",
             "conditional_quantiles": "conditional_summary",
+            "fan_levels": list(merged.fan_levels),
             "note": (
                 "Repeated runs with identical model weights and different weather seeds "
                 "reflect finite weather-resampling variability (mc_se), not model uncertainty."
@@ -1894,6 +1861,19 @@ class _QuantilePlan(NamedTuple):
     i50_ask: int
     dist_idx: list[int]
     dist_q_arr: np.ndarray
+    fan_levels: tuple[float, ...] = ()
+    fan_idx: tuple[int, ...] = ()
+
+
+def _resolve_fan_levels(pipe: Any) -> tuple[float, ...]:
+    """The pipeline's own levels, or those nearest to ``_FAN_QUANTILES`` where it has more."""
+    native = _native_quantiles(pipe)
+    if native is None:
+        return _FAN_QUANTILES
+    if len(native) <= len(_FAN_QUANTILES):
+        return native
+    arr = np.asarray(native)
+    return tuple(sorted({native[int(np.argmin(np.abs(arr - q)))] for q in _FAN_QUANTILES}))
 
 
 def _resolve_quantile_plan(
@@ -1930,14 +1910,17 @@ def _resolve_quantile_plan(
         raise TypeError(
             f"pipeline {type(pipe).__name__} does not implement forecast_multivariate_batch"
         )
-    dist_qs = _resolve_dist_quantiles(pipe) if need_dist else ()
-    ask_qs = sorted({*(req_qs or ()), 0.5, *dist_qs})
+    dist_qs = (_native_quantiles(pipe) or _DEFAULT_DIST_QUANTILES) if need_dist else ()
+    fan = _resolve_fan_levels(pipe) if req_qs is not None else ()
+    ask_qs = sorted({0.5, *fan, *dist_qs})
     return _QuantilePlan(
         req_qs,
         ask_qs,
         ask_qs.index(0.5),
         [ask_qs.index(q) for q in dist_qs],
         np.asarray(dist_qs, dtype=float),
+        fan,
+        tuple(ask_qs.index(q) for q in fan),
     )
 
 
@@ -2322,8 +2305,7 @@ def _record_anchor_draws(
     preds_q_cf: np.ndarray | None,
     design: ICNDesign,
     has_met: bool,
-    quantiles: tuple[float, ...] | None,
-    ask_qs: list[float],
+    fan_idx: tuple[int, ...],
     *,
     pred_fact_dist_q: np.ndarray | None = None,
     preds_dist_q_cf: np.ndarray | None = None,
@@ -2352,36 +2334,29 @@ def _record_anchor_draws(
         acc.mc_vars.setdefault(h, []).append(float(cf_levels[:, offset].var()))
         acc.factual_errors.setdefault(h, []).append(float(err_seg[offset]))
 
-    if preds_q_cf is not None and quantiles is not None:
+    if preds_q_cf is not None and fan_idx:
         fin_o = obs_seg[np.isfinite(obs_seg)]
         non_neg = bool(fin_o.size and np.min(fin_o) >= 0.0)
-        for q in quantiles:
-            raw_q = preds_q_cf[:, ask_qs.index(q), :]
-            cf_q = np.maximum(np.expm1(raw_q), 0.0) if design.log_transform else raw_q
-            if pmode == "additive":
-                p_q = obs_seg[None, :] + (cf_q - fact_level[None, :])
-            elif pmode == "rank":
-                shifted = paired[None, :] + (cf_q - cf_level_mean[None, :])
-                p_q = np.maximum(shifted, 0.0) if (design.log_transform or non_neg) else shifted
-            elif design.log_transform:
-                p_q = np.maximum(np.expm1(z_obs_seg[None, :] + (raw_q - pred_fact[None, :])), 0.0)
-            elif pmode == "log_ratio":
-                z_s = np.log1p(np.maximum(cf_q, 0.0)) - np.log1p(
-                    np.maximum(fact_level[None, :], 0.0)
+        raw_q = preds_q_cf[:, list(fan_idx), :]  # (draws, levels, horizon)
+        cf_q = np.maximum(np.expm1(raw_q), 0.0) if design.log_transform else raw_q
+        if pmode == "additive":
+            p_q = obs_seg + (cf_q - fact_level)
+        elif pmode == "rank":
+            shifted = paired + (cf_q - cf_level_mean)
+            p_q = np.maximum(shifted, 0.0) if (design.log_transform or non_neg) else shifted
+        elif design.log_transform:
+            p_q = np.maximum(np.expm1(z_obs_seg + (raw_q - pred_fact)), 0.0)
+        elif pmode == "log_ratio":
+            z_s = np.log1p(np.maximum(cf_q, 0.0)) - np.log1p(np.maximum(fact_level, 0.0))
+            p_q = np.maximum(np.expm1(np.log1p(np.maximum(obs_seg, 0.0)) + z_s), 0.0)
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                p_q = np.where(
+                    (pred_fact > 1e-6) & (obs_seg >= 0.0), obs_seg * (cf_q / pred_fact), np.nan
                 )
-                p_q = np.maximum(np.expm1(np.log1p(np.maximum(obs_seg[None, :], 0.0)) + z_s), 0.0)
-            else:
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    p_q = np.where(
-                        (pred_fact[None, :] > 1e-6) & (obs_seg[None, :] >= 0.0),
-                        obs_seg[None, :] * (cf_q / pred_fact[None, :]),
-                        np.nan,
-                    )
-            qd, pqd = acc.quantile_draws[q], acc.paired_quantile_draws[q]
-            for offset, h in enumerate(range(s, e)):
-                lead = lead_offset + offset
-                qd.setdefault(h, []).extend((float(v), lead) for v in cf_q[:, offset])
-                pqd.setdefault(h, []).extend((float(v), lead) for v in p_q[:, offset])
+        for offset, h in enumerate(range(s, e)):
+            acc.quantile_draws.setdefault(h, []).append(cf_q[:, :, offset].copy())
+            acc.paired_quantile_draws.setdefault(h, []).append(p_q[:, :, offset].copy())
 
     for h in range(s, e):
         acc.anchor_count[h] = acc.anchor_count.get(h, 0) + 1
@@ -2485,8 +2460,8 @@ def _one_direction(
     observed = df[target].to_numpy(dtype=float)
     work_target = _transform_target_values(observed.copy(), design.log_transform)
     pool = external_pool if external_pool is not None else MetPool(df[met_cols], met_cols)
-    acc, has_met = _empty_dir_result(quantiles), bool(met_cols)
     qplan = _resolve_quantile_plan("chronos", quantiles, pipeline, design)
+    acc, has_met = _empty_dir_result(qplan.fan_levels), bool(met_cols)
     can_batch = bool(qplan.ask_qs) or hasattr(pipeline, "forecast_batch")
     batch_limit = _batch_limit_for(
         pipeline, 1 + (max(1, design.n_resamples) if has_met else 0), can_batch
@@ -2526,8 +2501,7 @@ def _one_direction(
                 preds_q_cf,
                 design,
                 has_met,
-                quantiles,
-                qplan.ask_qs,
+                qplan.fan_idx,
                 pred_fact_dist_q=fact_dq,
                 preds_dist_q_cf=cf_dq,
                 dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,
@@ -2688,13 +2662,13 @@ def _one_direction_multivariate(
         [_transform_target_values(obs_mat[i], design.log_transform) for i in range(n_var)], axis=0
     )
     pool = external_pool if external_pool is not None else MetPool(df[met_cols], met_cols)
-    accs = {t: _empty_dir_result(quantiles) for t in targets}
+    qplan = _resolve_quantile_plan("chronos", quantiles, pipeline, design, multivariate=True)
+    accs = {t: _empty_dir_result(qplan.fan_levels) for t in targets}
     low_support: list[tuple[int, float]] = []
     has_met = bool(met_cols)
     batch_limit = _batch_limit_for(
         pipeline, 1 + (max(1, design.n_resamples) if has_met else 0), True
     )
-    qplan = _resolve_quantile_plan("chronos", quantiles, pipeline, design, multivariate=True)
     pending: list[_PendingAnchor] = []
     pending_items, pending_horizon = 0, None
 
@@ -2743,8 +2717,7 @@ def _one_direction_multivariate(
                     preds_q_cf,
                     design,
                     has_met,
-                    quantiles,
-                    qplan.ask_qs,
+                    qplan.fan_idx,
                     pred_fact_dist_q=fact_dq,
                     preds_dist_q_cf=cf_dq,
                     dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,
@@ -2894,8 +2867,9 @@ def _one_direction_multisite(
     quantiles: tuple[float, ...] | None,
 ) -> dict[str, _DirResult]:
     """Execute one orientation across sites, batching co-occurring anchors per slot."""
-    accs, has_met = {st: _empty_dir_result(quantiles) for st in site_frames}, bool(met_cols)
     qplan = _resolve_quantile_plan("chronos", quantiles, pipeline, design)
+    accs = {st: _empty_dir_result(qplan.fan_levels) for st in site_frames}
+    has_met = bool(met_cols)
     grouped: dict[tuple[pd.Timestamp, int], list[_PreparedSiteAnchor]] = {}
     for st, df_st in site_frames.items():
         rng = np.random.default_rng(design.seed)
@@ -3021,8 +2995,7 @@ def _one_direction_multisite(
                 preds_q_cf,
                 design,
                 has_met,
-                quantiles,
-                qplan.ask_qs,
+                qplan.fan_idx,
                 pred_fact_dist_q=fact_dq,
                 preds_dist_q_cf=cf_dq,
                 dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,

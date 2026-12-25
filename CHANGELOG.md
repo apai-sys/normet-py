@@ -157,6 +157,16 @@ These have no deprecation period: before 1.0 the public API may change in any re
 
 ### Fixed
 
+- **An ICN quantile no longer depends on which others were requested.** Each draw's predictive law
+  was rebuilt from the requested levels alone, so `q900` differed between a run asking for three
+  quantiles and one asking for five, as `do_all` and the GUI do. Every draw is now described at
+  fixed levels: all 21 of Chronos-2, and 29 of the 103 of Chronos-3, closer together in the tails.
+  On two simulated records the quantiles of a run asking for three or five move by up to 5% of the
+  half width of the 10-90% band, and by up to 17% where 0.025 and 0.975 were among them. A level the
+  model does not forecast is interpolated instead of taken from its neighbour.
+  `spread_by_source["model"]` is read off the same levels. `normalised` and `paired` keep their
+  numbers. Draw bank files grow, two to four times with Chronos-2; older ones still load and give
+  the quantiles they gave.
 - **Chronos runs the same way from every entry point.** `do_all`, `do_all_multisite`,
   `decompose`, `normet deweather` and the GUI each had their own copy of the steps that load
   the model, build the weather pool and call it, and the copies had drifted. They now share

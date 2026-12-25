@@ -923,3 +923,108 @@ def test_options_without_effect_are_announced() -> None:
             model_config={"freeze_at": "2021-01-01"},
             covariates=["ws"],
         )
+
+
+class _SkewedPipeline(FakeICLPipeline):
+    """Quantiles of a right-skewed law around the ridge forecast, for one or several targets."""
+
+    def forecast_quantiles_batch(self, items, cols, target, quantiles):
+        med = np.stack([self.forecast(h, p, f, cols, target) for h, p, f in items])
+        skew = np.array([np.expm1(1.5 * float(q)) - np.expm1(0.75) for q in quantiles])
+        return med[:, None, :] + 4.0 * skew[None, :, None]
+
+    def forecast_multivariate_batch(self, items, cols, targets, quantiles=None):
+        qs = [0.5] if quantiles is None else quantiles
+        out = np.stack([self.forecast_quantiles_batch(items, cols, t, qs) for t in targets], axis=1)
+        return out[:, :, 0] if quantiles is None else out
+
+
+_SKEW_DESIGN = ICNDesign(
+    context_length=100, block_h=24, stride=12, n_resamples=4, min_context=100, support_min_frac=0.0
+)
+
+
+@pytest.mark.parametrize("runner", ["one site", "several targets", "several sites"])
+def test_a_quantile_does_not_depend_on_the_others_requested(runner: str) -> None:
+    df = _synthetic(n=260)
+
+    def run(quantiles):
+        kw = {"design": _SKEW_DESIGN, "pipeline": _SkewedPipeline(), "quantiles": quantiles}
+        if runner == "one site":
+            return normalise_in_context(_estimator(), df, "y", **kw)
+        if runner == "several targets":
+            two = df.assign(z=df["y"] + 1.0)
+            return normalise_in_context_multivariate(_estimator(), two, ["y", "z"], **kw)["y"]
+        sites = {"a": df, "b": df + 1.0}
+        return normalise_in_context_multisite(_estimator(), sites, "y", **kw)["a"]
+
+    wide, narrow, single = run((0.025, 0.1, 0.5, 0.9, 0.975)), run((0.9, 0.5)), run((0.5,))
+    for name in ("quantiles", "paired_quantiles", "conditional_quantiles"):
+        full = getattr(wide, name)
+        assert full["q900"].notna().any()
+        pd.testing.assert_frame_equal(getattr(narrow, name), full[["q900", "q500"]])
+        pd.testing.assert_frame_equal(getattr(single, name), full[["q500"]])
+    model_sd = wide.spread_by_source["model"]
+    assert float(model_sd.max()) > 0.0
+    pd.testing.assert_series_equal(single.spread_by_source["model"], model_sd)
+
+
+def test_the_fan_is_the_models_own_levels_thinned_where_it_has_many() -> None:
+    from types import SimpleNamespace
+
+    from normet.foundation.in_context import _FAN_QUANTILES, _resolve_fan_levels
+
+    chronos_2 = (0.01, *(round(0.05 * k, 2) for k in range(1, 20)), 0.99)
+    chronos_3 = (0.001, 0.005, *(round(0.01 * k, 2) for k in range(1, 100)), 0.995, 0.999)
+    assert _resolve_fan_levels(SimpleNamespace(quantile_levels=chronos_2)) == chronos_2
+    assert _resolve_fan_levels(SimpleNamespace(quantile_levels=chronos_3)) == _FAN_QUANTILES
+    assert _resolve_fan_levels(SimpleNamespace()) == _FAN_QUANTILES
+
+
+def test_a_level_the_model_lacks_is_interpolated_not_replaced_by_its_neighbour() -> None:
+    pipe = _SkewedPipeline()
+    pipe.quantile_levels = (0.1, 0.3, 0.5, 0.7, 0.9)
+    res = normalise_in_context(
+        _estimator(), _synthetic(n=260), "y", _SKEW_DESIGN, pipe, quantiles=(0.5, 0.6, 0.7)
+    )
+    q = res.conditional_quantiles.dropna()
+    np.testing.assert_allclose(q["q600"], (q["q500"] + q["q700"]) / 2)
+
+
+def test_a_version_2_draw_bank_reads_as_it_did(tmp_path) -> None:
+    """Version 2 kept ``[value, lead]`` pairs per requested level, and nothing at other levels."""
+    import gzip
+    import json
+
+    from normet.foundation import ICNDrawBank
+
+    pipe, levels = _SkewedPipeline(), (0.1, 0.5, 0.9)
+    pipe.quantile_levels = levels
+    bank = build_icn_draw_bank(
+        _estimator(), _synthetic(n=260), "y", _SKEW_DESIGN, pipe, quantiles=levels
+    )
+    path = bank.save(tmp_path / "bank.json.gz")
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    payload["version"], forward = 2, payload["forward"]
+    del forward["fan_levels"]
+    for name in ("quantile_draws", "paired_quantile_draws"):
+        forward[name] = {
+            str(q): {
+                str(h): [
+                    [None if np.isnan(v) else float(v), lead]
+                    for v, (_, lead) in zip(
+                        np.concatenate(blocks)[:, i], bank.forward.level_draws[h], strict=True
+                    )
+                ]
+                for h, blocks in getattr(bank.forward, name).items()
+            }
+            for i, q in enumerate(levels)
+        }
+    old = tmp_path / "old.json.gz"
+    with gzip.open(old, "wt", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+
+    now, then = bank.aggregate(), ICNDrawBank.load(old).aggregate()
+    pd.testing.assert_frame_equal(then.to_normet_frame(), now.to_normet_frame())
+    pd.testing.assert_frame_equal(ICNDrawBank.load(path).aggregate().quantiles, now.quantiles)

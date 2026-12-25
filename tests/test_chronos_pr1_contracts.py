@@ -984,9 +984,6 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
         )[-1],
     )
 
-    # The quantiles are read off the levels asked for, so every entry point asks for the GUI's.
-    levels = list(gui_chronos.QUANTILES)
-
     # 1. Python do_all (ICN, seed=0)
     py_out, est, df_prep = nm.do_all(
         df,
@@ -997,7 +994,6 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
         variables_resample=["ws"],
         n_samples=2,
         seed=0,
-        return_quantiles=levels,
         model_config={
             "context_length": 24,
             "prediction_length": 12,
@@ -1006,6 +1002,7 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
         verbose=False,
     )
 
+    # The GUI asks for five quantiles and the others for three; the shared ones still agree.
     both = ["normalised", "paired", "q100", "q900", "paired_q100", "paired_q900"]
     assert not np.allclose(py_out["normalised"], py_out["paired"], equal_nan=True)
 
@@ -1045,8 +1042,6 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
             "2",
             "--method",
             "icn",
-            "--quantiles",
-            ",".join(map(str, levels)),
             "--seed",
             "0",
             "--out",
