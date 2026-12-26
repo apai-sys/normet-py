@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..backends import backend_registry
 from ..core.exceptions import ConfigError
 from ..model.io import save_model
 from ..model.predict import ml_predict
@@ -303,6 +305,15 @@ def _met_matrix(
     return res[[c for c in res.columns if c != "observed"]].to_numpy(dtype=float).T
 
 
+def _backend_supports_sample_weight(backend: str) -> bool:
+    """True when the registered backend explicitly accepts a ``sample_weight`` parameter."""
+    try:
+        be = backend_registry.get((backend or "flaml").lower())
+        return "sample_weight" in inspect.signature(be.train).parameters
+    except Exception:
+        return False
+
+
 def _decompose(z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Two-way orthogonal variance split of ``(n_models, n_samples, n_dates)`` matrix."""
     grand, per_model, per_draw = z.mean(axis=(0, 1)), z.mean(axis=1), z.mean(axis=0)
@@ -441,7 +452,9 @@ def decompose_uncertainty(
     complete = np.empty((n_models, 2, len(date_index))) if replicate else None
     second_seed = int(np.random.SeedSequence([seed, 7719]).generate_state(1)[0])
     Z: np.ndarray | None = None
+    use_weighted_boot = bool(bootstrap_train) and _backend_supports_sample_weight(backend)
     for i, ms in enumerate(member_seeds):
+        sample_weight_i: np.ndarray | None = None
         if bootstrap_train and len(tr_positions) >= 2:
             rng_b = np.random.default_rng([seed, ms, 7919])
             n_tr = len(tr_positions)
@@ -450,11 +463,30 @@ def decompose_uncertainty(
             starts = rng_b.integers(0, n_tr, size=n_blocks)
             offsets = np.arange(b_eff, dtype=np.int64)[None, :]
             boot_local = ((starts[:, None] + offsets) % n_tr).ravel()[:n_tr]
-            boot_idx = np.concatenate([tr_positions[boot_local], non_tr_positions])
-            df_train_i = df_prep.iloc[boot_idx].reset_index(drop=True)
+            counts = np.bincount(boot_local, minlength=n_tr)
+            drawn = np.flatnonzero(counts > 0)
+            if use_weighted_boot and len(drawn) >= 2:
+                # Represent block-bootstrap multiplicities via exact integer sample weights
+                # on unique rows so internal holdout / CV splits never leak identical copies
+                # across train and validation partitions.
+                boot_tr_pos = tr_positions[drawn]
+                boot_idx = np.concatenate([boot_tr_pos, non_tr_positions])
+                df_train_i = df_prep.iloc[boot_idx].reset_index(drop=True)
+                sample_weight_i = np.concatenate(
+                    [
+                        counts[drawn].astype(float),
+                        np.zeros(len(non_tr_positions), dtype=float),
+                    ]
+                )
+                n_unique_tr_i = int(len(boot_tr_pos))
+            else:
+                boot_idx = np.concatenate([tr_positions[boot_local], non_tr_positions])
+                df_train_i = df_prep.iloc[boot_idx].reset_index(drop=True)
+                n_unique_tr_i = int(len(drawn))
         else:
             df_train_i = df_prep
-        model_i = train_model(
+            n_unique_tr_i = int(len(tr_positions))
+        train_kw: dict[str, Any] = dict(
             df=df_train_i,
             target="value",
             backend=backend,
@@ -464,6 +496,9 @@ def decompose_uncertainty(
             n_cores=n_cores,
             verbose=verbose and i == 0,
         )
+        if sample_weight_i is not None:
+            train_kw["sample_weight"] = sample_weight_i
+        model_i = train_model(**train_kw)
         if models_dir is not None:
             out_dir = Path(models_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -475,8 +510,10 @@ def decompose_uncertainty(
                     "member": i,
                     "member_seed": ms,
                     "n_models": n_models,
-                    "n_training_rows": int(len(df_train_i)),
+                    "n_training_rows": int(len(tr_positions)),
+                    "n_unique_training_rows": n_unique_tr_i,
                     "bootstrap_train": bool(bootstrap_train),
+                    "bootstrap_weighted": bool(sample_weight_i is not None),
                     "ensemble_seed": seed,
                 },
             )
