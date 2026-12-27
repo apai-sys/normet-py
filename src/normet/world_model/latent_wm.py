@@ -15,7 +15,11 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from ..analysis.diagnostics import counterfactual_separability_audit
+from ..analysis.diagnostics import (
+    _DIRECTIONS,
+    counterfactual_separability_audit,
+    support_audit,
+)
 from ..utils._config import DEFAULT_SEED
 from ._common import (
     _align_timestamp,
@@ -217,6 +221,9 @@ def _met_state_serde(state: dict[str, Any], *, encode: bool) -> dict[str, Any]:
     if "tensor_keep" in state:
         keep = np.asarray(state["tensor_keep"], dtype=bool)
         out["tensor_keep"] = keep.tolist() if encode else keep
+    if "train_range" in state:
+        tr = state["train_range"]
+        out["train_range"] = {str(k): [float(v[0]), float(v[1])] for k, v in tr.items()}
     return out
 
 
@@ -707,6 +714,14 @@ class SeparableWorldModel:
                 degree=self.config.met_degree,
                 n_knots=self.config.n_knots,
             )
+            train_range: dict[str, list[float]] = {}
+            for col in self._met_cols:
+                if col in df.columns:
+                    vals = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+                    fin_v = vals[np.isfinite(vals)]
+                    if fin_v.size > 0:
+                        train_range[col] = [float(np.min(fin_v)), float(np.max(fin_v))]
+            self._met_design_state["train_range"] = train_range
         else:
             X_des = _build_met_design(df_use, cols_use, state=self._met_design_state)[0]
         if self._tensor_on and X_des.shape[1] > 0:
@@ -2314,8 +2329,65 @@ class SeparableWorldModel:
             pd.DataFrame(Y_cf_ep, index=df_ep.index, columns=self._species),
         )
         # The certificate runs the nonlinear audit too: a met x met interaction
-        # the additive head missed is invisible to the linear RC.
+        # the additive head missed is invisible to the linear RC. Also audit
+        # counterfactual meteorology support (range + multivariate kNN) so OOD
+        # extrapolation scenarios cannot inherit an in-sample reliable pass.
         gain, primary = self.audit(df_s, nonlinear=True)["separability_gain"], self._species[0]
+        scenario_active = (weather_scenario is not None) or bool(met_shifts)
+        cf_supp: dict[str, Any] = (
+            support_audit(df_met_cf, df_s, self._met_cols)
+            if self._met_cols
+            else {"per_col": {}, "support_fraction": 1.0, "extrapolation_rate": 0.0}
+        )
+        train_range = self._met_design_state.get("train_range")
+        per_col_supp: Mapping[str, Any] = cf_supp.get("per_col", {})
+        per_col_range: dict[str, float] = {}
+        for col in self._met_cols:
+            if col.lower().removesuffix("_era5") in _DIRECTIONS or not (
+                isinstance(train_range, Mapping) and col in train_range
+            ):
+                per_col_range[col] = float(per_col_supp.get(col, float("nan")))
+            else:
+                lo_v, hi_v = float(train_range[col][0]), float(train_range[col][1])
+                c_vals = pd.to_numeric(df_met_cf[col], errors="coerce").to_numpy(dtype=float)
+                fin_c = c_vals[np.isfinite(c_vals)]
+                per_col_range[col] = (
+                    float(np.mean((fin_c >= lo_v - 1e-10) & (fin_c <= hi_v + 1e-10)))
+                    if fin_c.size > 0
+                    else float("nan")
+                )
+        out_of_range_cols = [
+            col for col, frac in per_col_range.items() if np.isfinite(frac) and frac < 1.0 - 1e-12
+        ]
+        fin_fracs = [frac for frac in per_col_range.values() if np.isfinite(frac)]
+        scenario_support_fraction = float(np.mean(fin_fracs)) if fin_fracs else 1.0
+        scenario_extrapolation_rate = (
+            float(cf_supp.get("extrapolation_rate", float("nan"))) if self._met_cols else 0.0
+        )
+        joint_ood = False
+        if (
+            scenario_active
+            and self._met_cols
+            and len(df_s) > len(df_ep)
+            and np.isfinite(scenario_extrapolation_rate)
+        ):
+            fact_supp = support_audit(df_ep[self._met_cols], df_s, self._met_cols)
+            fact_extrap = float(fact_supp.get("extrapolation_rate", float("nan")))
+            joint_ood = bool(
+                scenario_extrapolation_rate > 0.20
+                and (
+                    not np.isfinite(fact_extrap)
+                    or (scenario_extrapolation_rate - fact_extrap) > 0.10
+                )
+            )
+        scenario_in_support = bool((not out_of_range_cols) and (not joint_ood))
+        model_separable = bool(
+            np.isfinite(gain["mean_rc_latent"])
+            and gain["mean_rc_latent"] <= 0.12
+            and gain["mean_rho_lb_latent"] <= 0.20
+            and not (gain["mean_rc_season_latent"] > _SEASON_RC_MAX)
+            and not (gain["mean_rc_nonlinear_latent"] > _NONLINEAR_RC_MAX)
+        )
         m_act, m_cf = float(actual_df[primary].mean()), float(cf_df[primary].mean())
         return TrajectoryRolloutResult(
             start=pd.Timestamp(df_ep.index[0]),
@@ -2334,13 +2406,12 @@ class SeparableWorldModel:
                 "rho_lb_reduction": gain["rho_lb_reduction"],
                 "latent_rc_season": gain["mean_rc_season_latent"],
                 "latent_rc_nonlinear": gain["mean_rc_nonlinear_latent"],
-                "reliable": bool(
-                    np.isfinite(gain["mean_rc_latent"])
-                    and gain["mean_rc_latent"] <= 0.12
-                    and gain["mean_rho_lb_latent"] <= 0.20
-                    and not (gain["mean_rc_season_latent"] > _SEASON_RC_MAX)
-                    and not (gain["mean_rc_nonlinear_latent"] > _NONLINEAR_RC_MAX)
-                ),
+                "model_separable": model_separable,
+                "scenario_in_support": scenario_in_support,
+                "scenario_support_fraction": scenario_support_fraction,
+                "scenario_extrapolation_rate": scenario_extrapolation_rate,
+                "scenario_out_of_range_cols": out_of_range_cols,
+                "reliable": bool(model_separable and scenario_in_support),
             },
             summary_metrics={
                 "primary_species": primary,

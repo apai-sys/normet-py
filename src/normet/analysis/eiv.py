@@ -340,6 +340,10 @@ def calibrate_met_errors(
         floor = 10.0 if met_col.lower() in {"blh", "pblh"} else 1e-6
     if float(floor) <= 0.0:
         raise ConfigError(f"`floor` must be positive, got {floor!r}.")
+    if not np.isfinite(float(merge_tolerance_hours)) or float(merge_tolerance_hours) < 0.0:
+        raise ConfigError(
+            f"`merge_tolerance_hours` must be finite and non-negative, got {merge_tolerance_hours!r}."
+        )
     work = _ensure_dated_frame(df)
     if met_col not in work.columns:
         raise DataError(f"Column {met_col!r} not found in DataFrame.")
@@ -359,14 +363,20 @@ def calibrate_met_errors(
         ref_clean = ref_frame[["date", ref_col]].rename(columns={ref_col: "__ref_val__"})
         ref_clean["__ref_val__"] = pd.to_numeric(ref_clean["__ref_val__"], errors="coerce")
         ref_clean = ref_clean.dropna(subset=["__ref_val__"]).sort_values("date")
-        # Each validation event contributes one label. If two launches match the
-        # same model timestamp, retain the closer launch.
+        # Each validation event contributes one label. Match against ALL timestamps
+        # in `work` first (preferring usable rows on duplicate timestamps) before
+        # dropping missing `met_col` rows so a launch whose exact timestamp has
+        # NaN meteorology cannot silently hop onto an adjacent hour (e.g. 00Z -> 23Z).
         met_values = pd.to_numeric(work[met_col], errors="coerce")
         usable = np.isfinite(met_values) & ((met_values > 0) if log_positive else True)
-        candidates = (
-            work.loc[usable, ["date"]].drop_duplicates().rename(columns={"date": "__met_date"})
+        cand_all = pd.DataFrame(
+            {"__met_date": work["date"], "__usable": usable, "__row": work.index}
         )
-        candidates["__row"] = candidates.index
+        candidates = (
+            cand_all.sort_values(["__met_date", "__usable"], ascending=[True, False], kind="stable")
+            .drop_duplicates("__met_date")
+            .sort_values("__met_date", kind="stable")
+        )
         valid_ref = np.isfinite(ref_clean["__ref_val__"])
         if log_positive:
             valid_ref &= ref_clean["__ref_val__"] > 0
@@ -379,6 +389,7 @@ def calibrate_met_errors(
             direction="nearest",
             tolerance=pd.Timedelta(hours=float(merge_tolerance_hours)),
         ).dropna(subset=["__met_date"])
+        matched = matched.loc[matched["__usable"].astype(bool)]
         matched["__distance"] = (matched["date"] - matched["__met_date"]).abs()
         events = matched.sort_values("__distance", kind="stable").drop_duplicates("__met_date")
         ref_series = np.full(len(work), np.nan)
@@ -643,6 +654,11 @@ class DiurnalEIVAudit:
     daily_divergence: pd.DataFrame
     severity: str
     warnings: list[str] = field(default_factory=list)
+    log_ratio_trend_per_year: float = float("nan")
+    log_ratio_se_per_year: float = float("nan")
+    log_ratio_p_value: float = float("nan")
+    scale_artifact_suspected: bool = False
+    scale_used: str = "additive"
 
     def to_dict(self) -> dict[str, Any]:
         f_keys = (
@@ -652,6 +668,9 @@ class DiurnalEIVAudit:
             "trend_night_minus_day_per_year",
             "trend_diff_se_per_year",
             "trend_diff_p_value",
+            "log_ratio_trend_per_year",
+            "log_ratio_se_per_year",
+            "log_ratio_p_value",
             "day_proxy_leakage_r2",
             "night_proxy_leakage_r2",
             "leakage_ratio_night_over_day",
@@ -665,6 +684,8 @@ class DiurnalEIVAudit:
             "day_hours": list(self.day_hours),
             "night_hours": list(self.night_hours),
             **{k: float(getattr(self, k)) for k in f_keys},
+            "scale_artifact_suspected": bool(self.scale_artifact_suspected),
+            "scale_used": str(self.scale_used),
             "severity": self.severity,
             "warnings": list(self.warnings),
         }
@@ -674,6 +695,7 @@ class DiurnalEIVAudit:
             f"Diurnal Well-Mixed Layer EIV Audit (n={self.n_obs}, day={self.n_day}, night={self.n_night})",
             f"  Trends (Theil-Sen)      : full={self.trend_full_per_year:+.4g}/yr, afternoon anchor={self.trend_day_anchor_per_year:+.4g}/yr, night={self.trend_night_per_year:+.4g}/yr",
             f"  Paired night−day drift  : {self.trend_night_minus_day_per_year:+.4g} ± {self.trend_diff_se_per_year:.4g} /yr (p={self.trend_diff_p_value:.4g})",
+            f"  Log-ratio night−day     : {self.log_ratio_trend_per_year:+.4g} ± {self.log_ratio_se_per_year:.4g} /yr (p={self.log_ratio_p_value:.4g}, scale={self.scale_used})",
             f"  Stability-proxy R² leak : day={100.0 * self.day_proxy_leakage_r2:.1f}% vs. night={100.0 * self.night_proxy_leakage_r2:.1f}% (ratio={self.leakage_ratio_night_over_day:.2f}x)",
             f"  Stagnation–divergence r : {self.stagnation_divergence_spearman:+.3f} (p={self.stagnation_divergence_p_value:.4g})",
             f"  EIV leakage severity    : {self.severity.upper()}",
@@ -681,6 +703,51 @@ class DiurnalEIVAudit:
         if self.warnings:
             lines.append("  Warnings: " + "; ".join(self.warnings))
         return "\n".join(lines)
+
+
+def _daily_trend_test(vals: np.ndarray, days: np.ndarray) -> tuple[float, float, float]:
+    """Low-frequency (contiguous) or Newey-West (gapped) annual trend test on daily series."""
+    from scipy import stats as sp_stats
+
+    if len(days) < 15:
+        return float("nan"), float("nan"), float("nan")
+    if len(days) == int(days[-1] - days[0]) + 1:
+        slope_day, se_day, df_t = low_frequency_slope(vals)
+        trend_yr, se_yr = slope_day * 365.25, se_day * 365.25
+        p_val = (
+            float(2.0 * sp_stats.t.sf(abs(trend_yr / se_yr), df=max(1, df_t)))
+            if (np.isfinite(se_yr) and se_yr > 1e-12 and df_t >= 1)
+            else float("nan")
+        )
+        return float(trend_yr), float(se_yr), p_val
+    slope_day, se_day, lags_nw = newey_west_se_slope(vals, days=days, bandwidth="andrews")
+    trend_yr, se_yr = slope_day * 365.25, se_day * 365.25
+    df_eff = max(2, int(len(days) // max(1, lags_nw + 1)))
+    p_val = (
+        float(2.0 * sp_stats.t.sf(abs(trend_yr / se_yr), df=df_eff))
+        if (np.isfinite(se_yr) and se_yr > 1e-12)
+        else float("nan")
+    )
+    return float(trend_yr), float(se_yr), p_val
+
+
+def _detrend_deseasonalize(vals: np.ndarray, dates_idx: pd.DatetimeIndex) -> np.ndarray:
+    """Remove linear trend (and annual Fourier harmonics if span >= 180 d) from a daily series."""
+    n = len(vals)
+    if n < 6:
+        return vals - float(np.mean(vals))
+    civil = dates_idx.tz_localize(None)
+    days = (civil - civil[0]).days.to_numpy(dtype=float)
+    span_days = float(days[-1] - days[0]) if n > 1 else 0.0
+    t_centered = (days - float(np.mean(days))) / max(span_days, 1.0)
+    cols = [np.ones(n, dtype=float), t_centered]
+    if span_days >= 180.0:
+        doy = civil.dayofyear.to_numpy(dtype=float)
+        ang = 2.0 * np.pi * doy / 365.25
+        cols.extend([np.cos(ang), np.sin(ang)])
+    X = np.column_stack(cols)
+    coef = np.linalg.lstsq(X, vals, rcond=None)[0]
+    return vals - X @ coef
 
 
 def audit_diurnal_eiv(
@@ -695,8 +762,21 @@ def audit_diurnal_eiv(
     temp_col: str = "t2m",
     day_hours: Sequence[int] = (13, 14, 15, 16),
     night_hours: Sequence[int] = (22, 23, 0, 1, 2, 3, 4, 5),
+    scale: str = "auto",
 ) -> DiurnalEIVAudit:
-    """Audit nocturnal boundary-layer EIV leakage without external soundings."""
+    """Audit nocturnal boundary-layer EIV leakage without external soundings.
+
+    Parameters
+    ----------
+    scale : {"auto", "relative", "additive"}, default="auto"
+        Scale for drift significance and stagnation-divergence coupling.
+        ``"auto"`` uses ``log1p(night) - log1p(day)`` on non-negative series to prevent
+        proportional concentration declines across unequal daytime/nighttime means from
+        creating false-positive EIV drift alerts, while still reporting physical
+        ``night_mean - day_mean`` slopes.
+    """
+    if scale not in ("auto", "relative", "additive"):
+        raise ConfigError(f"`scale` must be 'auto', 'relative', or 'additive', got {scale!r}.")
     norm_f = _ensure_dated_frame(df_norm).set_index("date")
     if normalised_col not in norm_f.columns:
         raise DataError(f"Column {normalised_col!r} not found in `df_norm`.")
@@ -803,32 +883,42 @@ def audit_diurnal_eiv(
         {"day_mean": s_day.resample("D").mean(), "night_mean": night_daily}
     ).dropna()
     daily_df["night_minus_day"] = daily_df["night_mean"] - daily_df["day_mean"]
+    can_log_ratio = bool(
+        not daily_df.empty
+        and bool((daily_df["day_mean"] >= 0.0).all())
+        and bool((daily_df["night_mean"] >= 0.0).all())
+        and (
+            float(daily_df["day_mean"].median()) > 0.0
+            or float(daily_df["night_mean"].median()) > 0.0
+        )
+    )
+    if scale == "relative" and not can_log_ratio:
+        raise DataError("`scale='relative'` requires non-negative daytime and nocturnal series.")
+    use_relative = bool(scale == "relative" or (scale == "auto" and can_log_ratio))
+    if can_log_ratio:
+        med_scale = max(
+            float(daily_df["day_mean"].median()),
+            float(daily_df["night_mean"].median()),
+            1.0,
+        )
+        eps_lr = 1e-6 * med_scale
+        daily_df["log_ratio_night_minus_day"] = np.log(
+            np.maximum(daily_df["night_mean"].to_numpy(dtype=float), eps_lr)
+        ) - np.log(np.maximum(daily_df["day_mean"].to_numpy(dtype=float), eps_lr))
+    else:
+        daily_df["log_ratio_night_minus_day"] = np.nan
 
     from scipy import stats as sp_stats
 
+    log_ratio_trend_yr = log_ratio_se_yr = log_ratio_p = float("nan")
     if len(daily_df) >= 15:
         civil_dates = pd.DatetimeIndex(daily_df.index).tz_localize(None)
         days = (civil_dates - civil_dates[0]).days.to_numpy()
         diff_vals = daily_df["night_minus_day"].to_numpy(dtype=float)
-        if len(days) == int(days[-1] - days[0]) + 1:
-            slope_day, se_day, df_t = low_frequency_slope(diff_vals)
-            diff_trend_yr, diff_se_yr = slope_day * 365.25, se_day * 365.25
-            diff_p = (
-                float(2.0 * sp_stats.t.sf(abs(diff_trend_yr / diff_se_yr), df=max(1, df_t)))
-                if (np.isfinite(diff_se_yr) and diff_se_yr > 1e-12 and df_t >= 1)
-                else float("nan")
-            )
-        else:
-            slope_day, se_day, lags_nw = newey_west_se_slope(
-                diff_vals, days=days, bandwidth="andrews"
-            )
-            diff_trend_yr, diff_se_yr = slope_day * 365.25, se_day * 365.25
-            df_eff = max(2, int(len(days) // max(1, lags_nw + 1)))
-            diff_p = (
-                float(2.0 * sp_stats.t.sf(abs(diff_trend_yr / diff_se_yr), df=df_eff))
-                if (np.isfinite(diff_se_yr) and diff_se_yr > 1e-12)
-                else float("nan")
-            )
+        diff_trend_yr, diff_se_yr, diff_p = _daily_trend_test(diff_vals, days)
+        if can_log_ratio:
+            lr_vals = daily_df["log_ratio_night_minus_day"].to_numpy(dtype=float)
+            log_ratio_trend_yr, log_ratio_se_yr, log_ratio_p = _daily_trend_test(lr_vals, days)
     else:
         diff_trend_yr = (
             float(trend_night - trend_day)
@@ -963,33 +1053,65 @@ def audit_diurnal_eiv(
                 stag_components.append(sign_s * (ser - float(ser.mean())) / sd_s)
 
     stag_r = stag_p = float("nan")
+    div_col = "log_ratio_night_minus_day" if use_relative else "night_minus_day"
     if stag_components and not daily_df.empty:
         daily_df["nocturnal_stagnation_index"] = (
             pd.concat(stag_components, axis=1).mean(axis=1).reindex(daily_df.index)
         )
-        pair_ok = daily_df[["night_minus_day", "nocturnal_stagnation_index"]].dropna()
+        pair_ok = daily_df[[div_col, "nocturnal_stagnation_index"]].dropna()
         if len(pair_ok) >= 12 and float(pair_ok["nocturnal_stagnation_index"].std()) > 1e-12:
-            rank_x, rank_y = (
-                sp_stats.rankdata(pair_ok[col])
-                for col in ("nocturnal_stagnation_index", "night_minus_day")
-            )
-            if np.std(rank_y) > 0:
-                rank_x = (rank_x - rank_x.mean()) / rank_x.std()
-                rank_y = (rank_y - rank_y.mean()) / rank_y.std()
-                pair_civil = pd.DatetimeIndex(pair_ok.index).tz_localize(None)
-                pair_days = (pair_civil - pair_civil[0]).days.to_numpy()
-                stag_r = float(np.clip(float(np.mean(rank_x * rank_y)), -1.0, 1.0))
-                score_u = rank_x * (rank_y - stag_r * rank_x)
-                lrv, nu_stag = ewc_lrv(score_u, days=pair_days)
-                se_r = (
-                    float(np.sqrt(lrv / len(rank_x)))
-                    if (np.isfinite(lrv) and lrv >= 0.0)
-                    else float("nan")
-                )
-                if np.isfinite(se_r) and se_r > 1e-12 and nu_stag >= 1:
-                    stag_p = float(2.0 * sp_stats.t.sf(abs(stag_r) / se_r, df=max(1, nu_stag)))
+            pair_idx = pd.DatetimeIndex(pair_ok.index)
+            raw_stag = pair_ok["nocturnal_stagnation_index"].to_numpy(dtype=float)
+            raw_div = pair_ok[div_col].to_numpy(dtype=float)
+            # Detrend and deseasonalize both daily series before correlating so shared
+            # seasonal cycles (e.g. summer-peaking diurnal temperature range) or secular
+            # concentration declines cannot create spurious stagnation coupling.
+            stag_res = _detrend_deseasonalize(raw_stag, pair_idx)
+            div_res = _detrend_deseasonalize(raw_div, pair_idx)
+            div_scale = max(1e-6, float(np.std(raw_div)), float(np.mean(np.abs(raw_div))))
+            stag_scale = max(1e-6, float(np.std(raw_stag)), float(np.mean(np.abs(raw_stag))))
+            if (
+                float(np.std(div_res)) > 1e-8 * div_scale
+                and float(np.std(stag_res)) > 1e-8 * stag_scale
+            ):
+                rank_x = sp_stats.rankdata(stag_res)
+                rank_y = sp_stats.rankdata(div_res)
+                if np.std(rank_y) > 0 and np.std(rank_x) > 0:
+                    rank_x = (rank_x - rank_x.mean()) / rank_x.std()
+                    rank_y = (rank_y - rank_y.mean()) / rank_y.std()
+                    pair_civil = pair_idx.tz_localize(None)
+                    pair_days = (pair_civil - pair_civil[0]).days.to_numpy()
+                    stag_r = float(np.clip(float(np.mean(rank_x * rank_y)), -1.0, 1.0))
+                    score_u = rank_x * (rank_y - stag_r * rank_x)
+                    lrv, nu_stag = ewc_lrv(score_u, days=pair_days)
+                    se_r = (
+                        float(np.sqrt(lrv / len(rank_x)))
+                        if (np.isfinite(lrv) and lrv >= 0.0)
+                        else float("nan")
+                    )
+                    if np.isfinite(se_r) and se_r > 1e-12 and nu_stag >= 1:
+                        stag_p = float(2.0 * sp_stats.t.sf(abs(stag_r) / se_r, df=max(1, nu_stag)))
 
-    sig_drift = bool(np.isfinite(diff_p) and diff_p < 0.05)
+    sig_phys_drift = bool(np.isfinite(diff_p) and diff_p < 0.05)
+    sig_rel_drift = bool(np.isfinite(log_ratio_p) and log_ratio_p < 0.05)
+    if scale == "relative":
+        sig_drift = sig_rel_drift
+        scale_artifact = False
+    elif scale == "additive":
+        sig_drift = sig_phys_drift
+        scale_artifact = False
+    elif can_log_ratio:
+        same_sign = bool(
+            np.isfinite(diff_trend_yr)
+            and np.isfinite(log_ratio_trend_yr)
+            and (diff_trend_yr * log_ratio_trend_yr > 0.0)
+        )
+        sig_drift = bool(sig_phys_drift and sig_rel_drift and same_sign)
+        scale_artifact = bool(sig_phys_drift and not sig_drift)
+    else:
+        sig_drift = sig_phys_drift
+        scale_artifact = False
+
     sig_stag = bool(np.isfinite(stag_p) and stag_p < 0.05 and stag_r >= 0.20)
     high_night_leak = bool(
         np.isfinite(night_r2)
@@ -1009,9 +1131,13 @@ def audit_diurnal_eiv(
     )
 
     warn_list: list[str] = []
+    if scale_artifact:
+        warn_list.append(
+            f"Physical night−day trend ({diff_trend_yr:+.4g}/yr, p={diff_p:.4g}) is not corroborated on the log-ratio scale ({log_ratio_trend_yr:+.4g}/yr, p={log_ratio_p:.4g}): apparent absolute divergence reflects unequal daytime/nighttime baseline levels under a proportional trend rather than nocturnal BLH EIV."
+        )
     if sig_drift:
         warn_list.append(
-            f"Significant night−day deweathered trend divergence ({diff_trend_yr:+.4g}/yr, p={diff_p:.4g}): cross-check headline trend against afternoon well-mixed anchor ({trend_day:+.4g}/yr)."
+            f"Significant night−day deweathered trend divergence ({diff_trend_yr:+.4g}/yr, p={diff_p:.4g}; log-ratio {log_ratio_trend_yr:+.4g}/yr, p={log_ratio_p:.4g}): cross-check headline trend against afternoon well-mixed anchor ({trend_day:+.4g}/yr)."
         )
     if high_night_leak or mod_night_leak:
         warn_list.append(
@@ -1019,7 +1145,7 @@ def audit_diurnal_eiv(
         )
     if sig_stag:
         warn_list.append(
-            f"Daily night−day deweathered anomaly correlates with nocturnal stagnation (Spearman r={stag_r:+.2f}, p={stag_p:.4g}): add independent stability proxies (include_stability=True), run calibrate_met_errors(), or debias with simex_deweather()."
+            f"Detrended daily night−day deweathered anomaly correlates with nocturnal stagnation (Spearman r={stag_r:+.2f}, p={stag_p:.4g}): add independent stability proxies (include_stability=True), run calibrate_met_errors(), or debias with simex_deweather()."
         )
 
     return DiurnalEIVAudit(
@@ -1043,4 +1169,9 @@ def audit_diurnal_eiv(
         daily_divergence=daily_df,
         severity=severity,
         warnings=warn_list,
+        log_ratio_trend_per_year=log_ratio_trend_yr,
+        log_ratio_se_per_year=log_ratio_se_yr,
+        log_ratio_p_value=log_ratio_p,
+        scale_artifact_suspected=scale_artifact,
+        scale_used="relative" if use_relative else "additive",
     )
