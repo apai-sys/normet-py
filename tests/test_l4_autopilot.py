@@ -248,7 +248,7 @@ def test_tools_paths_and_mcp(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "_start", lambda kind, argv, label: argv)
     argv = tools.start_autopilot(data=str(source), backend="world_model")
     assert argv[:2] == ["autopilot", str(source)]
-    assert len(m.CORE_TOOLS) == 14 and len(m._MCP_METHODS) + 1 == 38
+    assert len(m.CORE_TOOLS) == 14 and len(m._MCP_METHODS) + 1 == 41
     assert {"epistemic_audit", "start_autopilot", "export_capsule", "verify_capsule"} <= dict(
         m._MCP_METHODS
     ).keys()
