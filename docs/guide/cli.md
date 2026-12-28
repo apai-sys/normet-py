@@ -11,6 +11,10 @@ normet --help
 
 | Command | What it runs |
 |---|---|
+| `normet autopilot INPUT` | Route a single study through L4 diagnostics, corrections and a scientific audit |
+| `normet lab INPUT` | Freeze an L5 study, run the falsification checks and write a claim-audited report and capsule |
+| `normet verify-capsule ZIP` | Verify the manifest and each archived file without extracting it |
+| `normet monitor BASELINE NEW_DATA` | Check support drift and persistent weather-adjusted anomalies, optionally running an L4 investigation |
 | `normet do-all INPUT` | Prepare → train → normalise (`nm.do_all`); `--backend chronos` for the zero-shot path, `--normalise-method dml` for Double-ML deweathering, `--cross-fit`/`--cv-folds` for the temporally blocked, embargoed out-of-fold normalisation (`nm.crossfit_normalise`, incompatible with DML), `--control-variates` and `--block-mode markov` for variance-reduced resampling |
 | `normet train INPUT` | The first half of `do-all`: prepare the data and fit one model (`nm.build_model`), saved to `--run-path`; `--out` writes its statistics on each split |
 | `normet normalise RUN` | The second half: normalise the record of a saved model (`nm.normalise`); RUN is an archive written by `train` or `do-all --run-path`, whose settings are the defaults. `--method auto\|fast\|exact\|mc` chooses the integration route, `--n-strata` its strata and `--n-anchors` its anchors (`0` is the plain quadrature; see "How the weather is averaged" in [Weather normalisation](examples_normalisation.md)); do-all takes the same three; `--auto` instead draws in batches until the convergence criterion holds (`nm.normalise_auto`, with `--convergence-metric`, `--convergence-tol`, `--stability-streak`, `--batch-size`, `--max-samples` and `--history-out`) |
@@ -353,3 +357,37 @@ train_fraction: 0.75
 ```bash
 normet do-all my_site.csv --config config.yaml --out normalised.csv
 ```
+
+
+## Offline study and incremental checks
+
+Use a separate output folder for each study. These examples expect a `date`
+column, numeric `NO2` and meteorological columns `ws`, `t2m` and `blh`.
+
+```bash
+normet lab station.csv --target NO2 --met-cols ws,t2m,blh --question "What is the daily trend?" --max-revisions 2 --memory-db studies.sqlite --out study
+normet verify-capsule study/capsule.zip
+normet monitor baseline.csv batch.csv --target NO2 --met-cols ws,t2m,blh --state monitor.json --auto-investigate --out investigation
+```
+
+For synthetic control, specify `--unit-col`, `--treated-unit` and `--cutoff`.
+The reviewer checks held-out pre-intervention fit, spatial placebos, a
+backdated intervention and the signs of leave-one-donor-out estimates for
+up to 12 donors. For separate site fits use `--site-col`. A failed site
+blocks the combined conclusion while preserving the successful fits in
+the Python result.
+
+The monitor processes a single batch on each invocation. Reuse `--state`
+for the same stream and supply rows in chronological batches. Late rows at
+or before the watermark are ignored. Without a supplied Python prediction
+model it fits a linear weather adjustment on the baseline. A critical alert
+with `--auto-investigate` starts at most one investigation per batch.
+
+In Python, `normet.agent.evaluate_strategy_promotion` compares matched,
+seeded synthetic benchmarks. The default set covers additive and
+multiplicative recovery and an out-of-support scenario. Optional
+`night_eiv` and `thermal_mediation` cases perturb nocturnal boundary-layer
+measurements and inject heating-related emissions. Promotion requires
+refusing the out-of-support scenario and preserving each core error metric
+within tolerance. Synthetic results alone cannot establish performance at a
+real site.

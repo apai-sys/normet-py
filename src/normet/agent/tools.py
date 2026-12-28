@@ -38,6 +38,8 @@ FIGURES: dict[str, str] = {
     "imputation": "observed series with imputed gaps and predictive interval (an imputation CSV)",
 }
 _OUTPUTS = {
+    "autopilot": "autopilot_summary.json",
+    "lab": "report.md",
     "do_all": "normalised.csv",
     "decompose": "decomposition.csv",
     "deweather": "normalised.csv",
@@ -285,6 +287,216 @@ class Tools:
             argv += prefix
         argv += self._options(**opts) + [fl for cond, fl in flags if cond] + (tail or [])
         return self._start(kind, argv, label)
+
+    def epistemic_audit(
+        self, signals: dict[str, Any], claim_kind: str = "general", alpha: float = 0.05
+    ) -> str:
+        """Assess a diagnostic signal dictionary without opening any files."""
+        from typing import cast
+
+        from .epistemic import ClaimKind, DiagnosticSignals, evaluate_epistemic_audit
+
+        audit = evaluate_epistemic_audit(
+            DiagnosticSignals.from_dict(signals),
+            claim_kind=cast(ClaimKind, claim_kind),
+            alpha=alpha,
+        )
+        return json.dumps(audit.to_dict(), allow_nan=False)
+
+    def start_autopilot(
+        self,
+        target: str | None = None,
+        covariates: list[str] | None = None,
+        data: str | None = None,
+        example: str | None = None,
+        backend: str = "lightgbm",
+        unit_col: str | None = None,
+        treated_unit: str | None = None,
+        cutoff: str | None = None,
+        counterfactual_met_shifts: dict[str, float] | None = None,
+        seed: int = 42,
+        n_samples: int | None = None,
+        n_cores: int | None = None,
+        max_correction_rounds: int = 2,
+        label: str = "",
+    ) -> str:
+        """Run the autopilot in a managed job folder with its own capsule."""
+        source = self.path(self._source(data, example))
+        return self._start_cli(
+            "autopilot",
+            "autopilot",
+            src=source,
+            target=target,
+            covariates=covariates,
+            backend=backend,
+            unit_col=unit_col,
+            treated_unit=treated_unit,
+            cutoff=cutoff,
+            seed=seed,
+            met_shifts=json.dumps(counterfactual_met_shifts, allow_nan=False)
+            if counterfactual_met_shifts
+            else None,
+            n_samples=n_samples,
+            n_cores=n_cores,
+            max_correction_rounds=max_correction_rounds,
+            label=label,
+            out=".",
+        )
+
+    def _lab_path(self, path: str, *, must_exist: bool = False) -> str:
+        checked = self.path(path, must_exist=False)
+        real = os.path.realpath(checked)
+        if not any(os.path.commonpath([real, root]) == root for root in self.roots):
+            raise PermissionError("Path outside NORMET_MCP_ROOTS")
+        return self.path(real, must_exist=must_exist)
+
+    def _memory_path(self, path: str, *, must_exist: bool = False) -> str:
+        db = self._lab_path(path, must_exist=must_exist)
+        for suffix in ("-journal", "-wal", "-shm"):
+            self._lab_path(db + suffix)
+        return db
+
+    def start_lab_study(
+        self,
+        data: str,
+        question: str,
+        target: str | None = None,
+        met_cols: list[str] | None = None,
+        backend: str = "lightgbm",
+        unit_col: str | None = None,
+        treated_unit: str | None = None,
+        cutoff: str | None = None,
+        site_col: str | None = None,
+        counterfactual_met_shifts: dict[str, float] | None = None,
+        memory_db: str | None = None,
+        output_dir: str | None = None,
+        max_revisions: int = 2,
+        seed: int = 42,
+        n_cores: int = 1,
+        n_samples: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Submit an offline scientific lab study. The default output is its job folder."""
+        source = self._lab_path(data, must_exist=True)
+        db = self._memory_path(memory_db) if memory_db is not None else None
+        out = self._lab_path(output_dir) if output_dir is not None else "."
+        return self._start_cli(
+            "lab",
+            "lab",
+            src=source,
+            question=question,
+            target=target,
+            met_cols=met_cols,
+            backend=backend,
+            unit_col=unit_col,
+            treated_unit=treated_unit,
+            cutoff=cutoff,
+            site_col=site_col,
+            met_shifts=json.dumps(counterfactual_met_shifts, allow_nan=False)
+            if counterfactual_met_shifts
+            else None,
+            memory_db=db,
+            out=out,
+            max_revisions=max_revisions,
+            seed=seed,
+            n_cores=n_cores,
+            n_samples=n_samples,
+            label=label,
+        )
+
+    def memory_priors(
+        self,
+        data: str,
+        memory_db: str,
+        target: str,
+        met_cols: list[str],
+        unit_col: str | None = None,
+        top_k: int = 3,
+    ) -> str:
+        """Retrieve advisory priors. No target values or input paths are stored."""
+        from dataclasses import asdict
+
+        from .memory import EpisodicMemoryStore, fingerprint_dataframe
+
+        source = self._lab_path(data, must_exist=True)
+        db = self._memory_path(memory_db, must_exist=True)
+        fp = fingerprint_dataframe(self._table(source), target, met_cols, unit_col=unit_col)
+        with EpisodicMemoryStore(db) as store:
+            return json.dumps(
+                [asdict(p) for p in store.recommend_priors(fp, top_k=top_k)], allow_nan=False
+            )
+
+    def monitor_check(
+        self,
+        baseline: str,
+        new_data: str,
+        target: str,
+        met_cols: list[str],
+        state_path: str | None = None,
+        output_dir: str | None = None,
+        date_col: str = "date",
+        auto_investigate: bool = False,
+        seed: int = 42,
+    ) -> str:
+        """Check a batch once and optionally persist the incremental watermark."""
+        from .monitor import ContinuousMonitor, MonitorConfig, MonitorState
+
+        base = self._lab_path(baseline, must_exist=True)
+        batch = self._lab_path(new_data, must_exist=True)
+        path = self._lab_path(state_path) if state_path is not None else None
+        out = self._lab_path(output_dir) if output_dir is not None else None
+        state = MonitorState.load(path) if path and os.path.exists(path) else MonitorState()
+        config = MonitorConfig(auto_investigate=auto_investigate, output_dir=out, seed=seed)
+        report = ContinuousMonitor(config, state).evaluate_batch(
+            self._table(base), self._table(batch), target, met_cols, date_col=date_col
+        )
+        text = json.dumps(report.to_dict(), allow_nan=False)
+        if path:
+            state.save(path)
+        return text
+
+    def export_capsule(
+        self,
+        out: str,
+        signals: dict[str, Any],
+        facts: dict[str, Any] | None = None,
+        artifacts: list[str] | None = None,
+        claim_kind: str = "general",
+        commands: list[str] | None = None,
+    ) -> str:
+        """Archive grounded results with a newly evaluated verdict."""
+        from typing import cast
+
+        from .epistemic import (
+            ClaimKind,
+            DiagnosticSignals,
+            FactStore,
+            evaluate_epistemic_audit,
+            export_scientific_capsule,
+        )
+
+        destination = self.path(out, must_exist=False)
+        files = [self.path(item) for item in artifacts or []]
+        if not destination.lower().endswith(".zip"):
+            raise ValueError("The capsule destination must be a .zip file")
+        evidence = DiagnosticSignals.from_dict(signals)
+        audit = evaluate_epistemic_audit(evidence, claim_kind=cast(ClaimKind, claim_kind))
+        return str(
+            export_scientific_capsule(
+                destination,
+                signals=evidence,
+                epistemic_audit=audit,
+                facts=FactStore.from_dict(facts or {}),
+                artifacts=files,
+                commands=commands or [],
+            )
+        )
+
+    def verify_capsule(self, path: str) -> str:
+        """Verify an archive without extracting any members."""
+        from .epistemic import verify_scientific_capsule
+
+        return json.dumps(verify_scientific_capsule(self.path(path)).to_dict())
 
     def start_do_all(
         self,
@@ -1323,6 +1535,16 @@ class Tools:
         if kind == "do_all" and os.path.exists(os.path.join(folder, "run.joblib")):
             return self.read_run(os.path.join(folder, "run.joblib"))
         if not os.path.isfile(out):
+            return ""
+        if kind == "lab":
+            with open(self.path(out), encoding="utf-8") as report:
+                return report.read(4000)
+        if kind == "autopilot":
+            summary = self._read_optional_json(out)
+            if summary:
+                return json.dumps(
+                    {k: summary[k] for k in ("selected_route", "epistemic_audit", "arbitration")}
+                )
             return ""
         argv = job.get("argv", [])
         text = self.read_result(

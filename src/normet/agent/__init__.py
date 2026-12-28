@@ -22,7 +22,214 @@ What a tool gives back is normet's own readings: every number an assistant
 quotes should be one it was given.
 """
 
-from .jobs import JobStore
-from .tools import EXAMPLES, FIGURES, Tools
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
 
-__all__ = ["EXAMPLES", "FIGURES", "JobStore", "Tools"]
+if TYPE_CHECKING:
+    from .epistemic import (
+        CapsuleVerification,
+        ClaimAuditResult,
+        ClaimKind,
+        ClaimLedger,
+        ClaimViolation,
+        DiagnosticSignals,
+        EpistemicAudit,
+        EpistemicFinding,
+        EpistemicVerdict,
+        FactRecord,
+        FactStore,
+        audit_claims,
+        evaluate_epistemic_audit,
+        export_scientific_capsule,
+        extract_diagnostic_signals,
+        verify_scientific_capsule,
+    )
+    from .jobs import JobStore
+    from .memory import (
+        CalibrationCaseResult,
+        CalibrationGateResult,
+        DatasetFingerprint,
+        EpisodicMemoryStore,
+        MemoryPrior,
+        StrategyCalibrationGate,
+        evaluate_strategy_promotion,
+        fingerprint_dataframe,
+    )
+    from .monitor import ContinuousMonitor, DriftAlert, MonitorConfig, MonitorReport, MonitorState
+    from .orchestrator import (
+        ROLE_TOOL_ALLOWLISTS,
+        AcquisitionRegistry,
+        AcquisitionReport,
+        AmendmentRecord,
+        BlockingIssue,
+        ComputeExecutor,
+        DataAcquisitionAgent,
+        ExecutionBundle,
+        LabConfig,
+        LabRole,
+        LabStudyResult,
+        PreRegistrationSpec,
+        RedTeamReport,
+        ResearchArchitect,
+        ScientificLabOrchestrator,
+        SkepticBrief,
+        SkepticReviewer,
+        StudyType,
+        SynthesisPublisher,
+    )
+    from .research_graph import (
+        AutonomyBudget,
+        AutonomyLevel,
+        HypothesisNode,
+        NodeStatus,
+        ResearchGraph,
+        default_deweather_graph,
+    )
+    from .tools import EXAMPLES, FIGURES, Tools
+
+_EXPORTS = {
+    **dict.fromkeys(
+        ["MonitorConfig", "MonitorState", "DriftAlert", "MonitorReport", "ContinuousMonitor"],
+        ".monitor",
+    ),
+    **dict.fromkeys(
+        [
+            "DatasetFingerprint",
+            "fingerprint_dataframe",
+            "MemoryPrior",
+            "EpisodicMemoryStore",
+            "CalibrationCaseResult",
+            "CalibrationGateResult",
+            "StrategyCalibrationGate",
+            "evaluate_strategy_promotion",
+        ],
+        ".memory",
+    ),
+    **dict.fromkeys(
+        [
+            "LabRole",
+            "StudyType",
+            "PreRegistrationSpec",
+            "AmendmentRecord",
+            "ROLE_TOOL_ALLOWLISTS",
+            "SkepticBrief",
+            "BlockingIssue",
+            "RedTeamReport",
+            "AcquisitionRegistry",
+            "AcquisitionReport",
+            "LabConfig",
+            "LabStudyResult",
+            "ScientificLabOrchestrator",
+            "ResearchArchitect",
+            "DataAcquisitionAgent",
+            "ComputeExecutor",
+            "ExecutionBundle",
+            "SkepticReviewer",
+            "SynthesisPublisher",
+        ],
+        ".orchestrator",
+    ),
+    **dict.fromkeys(["EXAMPLES", "FIGURES", "Tools"], ".tools"),
+    **dict.fromkeys(["JobStore"], ".jobs"),
+    **dict.fromkeys(
+        [
+            "ClaimKind",
+            "EpistemicVerdict",
+            "DiagnosticSignals",
+            "extract_diagnostic_signals",
+            "EpistemicFinding",
+            "EpistemicAudit",
+            "evaluate_epistemic_audit",
+            "FactRecord",
+            "FactStore",
+            "ClaimViolation",
+            "ClaimAuditResult",
+            "ClaimLedger",
+            "audit_claims",
+            "CapsuleVerification",
+            "export_scientific_capsule",
+            "verify_scientific_capsule",
+        ],
+        ".epistemic",
+    ),
+    **dict.fromkeys(
+        [
+            "AutonomyLevel",
+            "AutonomyBudget",
+            "HypothesisNode",
+            "NodeStatus",
+            "ResearchGraph",
+            "default_deweather_graph",
+        ],
+        ".research_graph",
+    ),
+}
+__all__ = [
+    "MonitorConfig",
+    "MonitorState",
+    "DriftAlert",
+    "MonitorReport",
+    "ContinuousMonitor",
+    "DatasetFingerprint",
+    "fingerprint_dataframe",
+    "MemoryPrior",
+    "EpisodicMemoryStore",
+    "CalibrationCaseResult",
+    "CalibrationGateResult",
+    "StrategyCalibrationGate",
+    "evaluate_strategy_promotion",
+    "LabRole",
+    "StudyType",
+    "PreRegistrationSpec",
+    "AmendmentRecord",
+    "ROLE_TOOL_ALLOWLISTS",
+    "SkepticBrief",
+    "BlockingIssue",
+    "RedTeamReport",
+    "AcquisitionRegistry",
+    "AcquisitionReport",
+    "LabConfig",
+    "LabStudyResult",
+    "ScientificLabOrchestrator",
+    "ResearchArchitect",
+    "DataAcquisitionAgent",
+    "ComputeExecutor",
+    "ExecutionBundle",
+    "SkepticReviewer",
+    "SynthesisPublisher",
+    "EXAMPLES",
+    "FIGURES",
+    "Tools",
+    "JobStore",
+    "ClaimKind",
+    "EpistemicVerdict",
+    "DiagnosticSignals",
+    "extract_diagnostic_signals",
+    "EpistemicFinding",
+    "EpistemicAudit",
+    "evaluate_epistemic_audit",
+    "FactRecord",
+    "FactStore",
+    "ClaimViolation",
+    "ClaimAuditResult",
+    "ClaimLedger",
+    "audit_claims",
+    "CapsuleVerification",
+    "export_scientific_capsule",
+    "verify_scientific_capsule",
+    "AutonomyLevel",
+    "AutonomyBudget",
+    "HypothesisNode",
+    "NodeStatus",
+    "ResearchGraph",
+    "default_deweather_graph",
+]
+
+
+def __getattr__(name: str) -> Any:
+    """Keep stdlib assistant imports independent of data and plotting libraries."""
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(_EXPORTS[name], __name__), name)
+    globals()[name] = value
+    return value

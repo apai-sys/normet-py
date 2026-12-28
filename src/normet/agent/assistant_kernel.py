@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,8 @@ ANALYST_GATED_ACTIONS: frozenset[str] = frozenset(
     {"commit_setup", "apply_causal_estimand", "commit_scm_design", "publish_report"}
 )
 KERNEL_SLASH_COMMANDS: dict[str, str] = {
+    "/autopilot": "Run the budgeted scientific autopilot and report accepted and rejected branches.",
+    "/epistemic": "Audit the available diagnostic evidence and explain any refusal or caveat.",
     "/inspect": "Inspect the loaded air-quality table: candidate target and meteorological predictors, time cadence, missingness, and correlations with the target.",
     "/train": "Train the meteorological normalisation model with the agreed target and predictors and evaluate testing R2, RMSE, and FAC2.",
     "/normalise": "Run meteorological normalisation on the active trained model and summarize observed versus normalised levels.",
@@ -48,6 +51,10 @@ class AssistantPolicyGate:
 
     consented_datasets: set[str] = field(default_factory=set)
     confirmed_actions: set[tuple[str, str]] = field(default_factory=set)
+    autonomy_level: str = "L2_SUPERVISED"
+    budget: dict[str, Any] | None = None
+    audit_log: list[dict[str, Any]] = field(default_factory=list)
+    _started: float = field(default_factory=time.monotonic, init=False, repr=False, compare=False)
 
     def grant_remote_consent(self, dataset_key: str) -> None:
         if not dataset_key:
@@ -84,18 +91,64 @@ class AssistantPolicyGate:
         target_id: str = "default",
         confirmed: bool = False,
         raise_on_deny: bool = False,
+        epistemic_verdict: str | None = None,
     ) -> PolicyDecision:
         act = str(action).strip()
         if act not in ANALYST_GATED_ACTIONS:
             return PolicyDecision(True, act, "Action is not confirmation-gated.")
-        if confirmed or (act, str(target_id)) in self.confirmed_actions:
+        autonomous = self.autonomy_level in ("L4_AUTONOMOUS_BUDGETED", "L5_MULTI_AGENT_LAB")
+        reason = f"Scientific guardrail: {act!r} ({target_id!r}) requires explicit analyst confirmation after presenting quantitative evidence."
+        fresh_confirmation = False
+        if autonomous:
+            b = self.budget
+            recorded = (b or {}).get("epistemic_verdict")
+            elapsed = (
+                float(b["elapsed_seconds"])
+                if b is not None and "elapsed_seconds" in b
+                else time.monotonic() - self._started
+            )
+            if act == "publish_report" and "REFUSED" in (epistemic_verdict, recorded):
+                fresh_confirmation = True
+                reason = "REFUSED certificate requires a fresh human decision before publication."
+            elif b is None:
+                reason = "Automatic action requires a budget."
+            elif b.get("allowed_tools") is not None and act not in b["allowed_tools"]:
+                reason = "Action outside the tool allowlist."
+            elif not (0.0 <= elapsed < float(b.get("max_wall_seconds", 1800.0))) or any(
+                not 0 <= b.get(used, 0) < b.get(limit, default)
+                for used, limit, default in (
+                    ("consumed_jobs", "max_jobs", 12),
+                    ("consumed_rounds", "max_rounds", 40),
+                )
+            ):
+                fresh_confirmation = True
+                reason = "Autonomy budget exhausted."
+            elif act == "publish_report" and not any(
+                verdict in ("CERTIFIED", "CAVEATED") for verdict in (epistemic_verdict, recorded)
+            ):
+                reason = "Automatic publication requires a CERTIFIED or CAVEATED epistemic verdict."
+            else:
+                b["consumed_jobs"] = b.get("consumed_jobs", 0) + 1
+                self.audit_log.append(
+                    {
+                        "action": act,
+                        "target": target_id,
+                        "decision": "auto-approved",
+                        "consumed_jobs": b["consumed_jobs"],
+                    }
+                )
+                return PolicyDecision(True, act, "Approved within the autonomy budget.")
+            self.audit_log.append({"action": act, "target": target_id, "reason": reason})
+        if confirmed or (
+            not fresh_confirmation and (act, str(target_id)) in self.confirmed_actions
+        ):
             return PolicyDecision(
                 True, act, f"Analyst confirmation verified for {act!r} ({target_id!r})."
             )
         dec = PolicyDecision(
             False,
             act,
-            f"Scientific guardrail: {act!r} ({target_id!r}) requires explicit analyst confirmation after presenting quantitative evidence.",
+            reason,
             requires_confirmation=True,
         )
         if raise_on_deny:

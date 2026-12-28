@@ -6,12 +6,17 @@ import os
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .epistemic import ClaimKind, DiagnosticSignals, EpistemicAudit
 
 READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "inspect_data",
         "full_diagnosis",
+        "epistemic_audit",
+        "verify_capsule",
         "audit_mediation",
         "audit_eiv",
         "read_result",
@@ -218,6 +223,54 @@ def run_full_diagnosis(
     return dossier
 
 
+def run_structured_diagnosis(
+    tools: Any,
+    ctx: Mapping[str, Any],
+    *,
+    last_run: str = "",
+    claim_kind: ClaimKind = "general",
+    **options: Any,
+) -> tuple[str, DiagnosticSignals, EpistemicAudit]:
+    """Preserve the text dossier and evaluate the underlying objects directly."""
+    from .epistemic import evaluate_epistemic_audit, extract_diagnostic_signals
+
+    text = run_full_diagnosis(tools, ctx, last_run=last_run, **options)
+    table, path, results, _ = _ctx_paths(ctx)
+    run = None
+    if (path or last_run) and callable(getattr(tools, "_run", None)):
+        run = tools._run(path or last_run)
+    diag = ctx.get("diagnostics")
+    if (
+        diag is None
+        and run is not None
+        and run.df_prep is not None
+        and "normalised" in getattr(run.result, "columns", ())
+    ):
+        from ..analysis.diagnostics import diagnose_normalisation
+
+        diag = diagnose_normalisation(run.result, run.df_prep, met_cols=ctx.get("met_cols"))
+    elif diag is None and table and results and callable(getattr(tools, "_table", None)):
+        from ..analysis.diagnostics import diagnose_normalisation
+        from .readings import role
+
+        data = tools._table(tools.path(table))
+        met_cols = ctx.get("met_cols") or [
+            str(c) for c in data if role(str(c)) == "met" and c != ctx.get("target")
+        ]
+        diag = diagnose_normalisation(tools._table(tools.path(results)), data, met_cols=met_cols)
+    signals = extract_diagnostic_signals(
+        diag,
+        run=run,
+        mediation=ctx.get("mediation"),
+        eiv=ctx.get("eiv"),
+        rollout=ctx.get("rollout"),
+        scm_result=ctx.get("scm_result"),
+        cutoff=ctx.get("cutoff"),
+        stats=ctx.get("stats"),
+    )
+    return text, signals, evaluate_epistemic_audit(signals, claim_kind=claim_kind)
+
+
 __all__ = [
     "ANY_RESULT_TOOLS",
     "MULTIMODAL_API_PROVIDERS",
@@ -228,4 +281,5 @@ __all__ = [
     "filter_tools_by_stage",
     "inspect_workspace_stage",
     "run_full_diagnosis",
+    "run_structured_diagnosis",
 ]

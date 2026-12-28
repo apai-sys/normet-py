@@ -1052,6 +1052,148 @@ def _build_cli() -> Any:
         except (DataError, OSError) as exc:
             raise click.ClickException(str(exc)) from exc
 
+    @_cmd(
+        "autopilot",
+        "--target --date-col --covariates --backend --cutoff --unit-col --treated-unit",
+        "--seed:int --n-cores:int --n-samples:int --max-correction-rounds:int --model-config",
+        opt(
+            "--met-shifts",
+            "--counterfactual-met-shifts",
+            help="Meteorological shifts as a JSON object.",
+        ),
+        opt("--out", "--output-dir", "--out-dir", type=P_DIR, required=True),
+    )
+    def autopilot_cmd(input: Path, **opts: Any) -> None:
+        """Run diagnostic-driven modelling and write a summary and scientific capsule."""
+        from ..core.exceptions import NormetError
+        from ..pipeline import AutopilotConfig, run_autopilot
+
+        out = opts.pop("out")
+        target = opts.pop("target")
+        predictors = _split_csv(opts.pop("covariates"))
+        date_col = opts.pop("date_col")
+        samples = opts.pop("n_samples")
+        settings = _parse_model_config(opts.pop("model_config")) or {}
+        try:
+            shifts = json.loads(opts["met_shifts"]) if opts.get("met_shifts") else None
+            opts.pop("met_shifts", None)
+            if shifts is not None and not isinstance(shifts, dict):
+                raise ValueError("--met-shifts requires a JSON object")
+            cfg = AutopilotConfig(
+                output_dir=out,
+                model_config=settings,
+                normalise_config={"n_samples": samples} if samples is not None else {},
+                counterfactual_met_shifts=shifts,
+                **{k: v for k, v in opts.items() if v is not None},
+            )
+            result = run_autopilot(
+                _load_table(input), target, config=cfg, covariates=predictors, date_col=date_col
+            )
+        except (NormetError, ValueError, TypeError, ImportError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(result.summary())
+        click.echo(f"Capsule {result.capsule_path}")
+
+    @_cmd(
+        "lab",
+        "--question! --target --date-col --backend --unit-col --treated-unit --cutoff --site-col",
+        "--max-revisions:int --n-cores:int --n-samples:int --seed:int --model-config --memory-db:out",
+        opt("--met-cols", "--covariates"),
+        opt("--met-shifts", "--counterfactual-met-shifts"),
+        opt("--out", "--output-dir", type=P_DIR, required=True),
+    )
+    def lab_cmd(input: Path, **opts: Any) -> None:
+        """Run a preregistered offline study and write its report and capsule."""
+        from contextlib import ExitStack
+
+        from ..agent import EpisodicMemoryStore, LabConfig, ScientificLabOrchestrator
+        from ..core.exceptions import NormetError
+
+        with ExitStack() as stack:
+            db = opts.pop("memory_db")
+            question = opts.pop("question")
+            target = opts.pop("target")
+            met = _split_csv(opts.pop("met_cols"))
+            date_col = opts.pop("date_col")
+            raw_shifts = opts.pop("met_shifts")
+            samples = opts.pop("n_samples")
+            raw_settings = opts.pop("model_config")
+            out = opts.pop("out")
+            try:
+                memory = stack.enter_context(EpisodicMemoryStore(db)) if db else None
+                shifts = _parse_model_config(raw_shifts)
+                settings = _parse_model_config(raw_settings) or {}
+                cfg = LabConfig(
+                    output_dir=out,
+                    memory_store=memory,
+                    model_config=settings,
+                    normalise_config={"n_samples": samples} if samples is not None else {},
+                    counterfactual_met_shifts=shifts,
+                    **{k: v for k, v in opts.items() if v is not None},
+                )
+                result = ScientificLabOrchestrator(cfg).run(
+                    _load_table(input), question, target, met_cols=met, date_col=date_col
+                )
+            except (NormetError, ValueError, TypeError, ImportError, KeyError, OSError) as exc:
+                raise click.ClickException(str(exc)) from exc
+            click.echo(result.summary())
+            click.echo(f"Capsule {result.capsule_path}")
+
+    @_cmd(
+        "monitor",
+        click.argument("new_data", type=P_EX),
+        "--target! --date-col=date --seed:int=42 --auto-investigate:flag=0 --backend=lightgbm --n-samples:int --model-config",
+        opt("--met-cols", "--covariates", required=True),
+        opt("--state", "--state-path", type=P_OUT),
+        opt("--out", "--output-dir", type=P_DIR),
+        arg="baseline",
+    )
+    def monitor_cmd(baseline: Path, new_data: Path, **opts: Any) -> None:
+        """Check BASELINE against NEW_DATA. Reuse --state for subsequent batches."""
+        from ..agent import ContinuousMonitor, MonitorConfig, MonitorState
+        from ..core.exceptions import NormetError
+        from ..pipeline import AutopilotConfig
+
+        path = opts["state"]
+        samples = opts["n_samples"]
+        try:
+            state = MonitorState.load(path) if path and path.exists() else MonitorState()
+            settings = AutopilotConfig(
+                backend=opts["backend"],
+                n_cores=1,
+                model_config=_parse_model_config(opts["model_config"]) or {},
+                normalise_config={"n_samples": samples} if samples is not None else {},
+            )
+            cfg = MonitorConfig(
+                output_dir=opts["out"],
+                seed=opts["seed"],
+                auto_investigate=opts["auto_investigate"],
+                autopilot_config=settings,
+            )
+            report = ContinuousMonitor(cfg, state).evaluate_batch(
+                _load_table(baseline),
+                _load_table(new_data),
+                opts["target"],
+                _split_csv(opts["met_cols"]) or [],
+                date_col=opts["date_col"],
+            )
+            output = json.dumps(report.to_dict(), allow_nan=False)
+            if path:
+                state.save(path)
+        except (NormetError, ValueError, TypeError, KeyError, ImportError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(output)
+
+    @_cmd("verify-capsule")
+    def verify_capsule_cmd(input: Path) -> None:
+        """Verify manifest, filenames and digests. Exit nonzero for invalid archives."""
+        from ..agent.epistemic import verify_scientific_capsule
+
+        verification = verify_scientific_capsule(input)
+        if not verification.ok:
+            raise click.ClickException("\n".join(verification.errors))
+        click.echo(f"Verified {verification.checked_files} files.")
+
     # ---- do-all, train, normalise ----
     integration_options = (
         "--paired/--no-paired",
