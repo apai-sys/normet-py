@@ -1052,6 +1052,58 @@ def _build_cli() -> Any:
         except (DataError, OSError) as exc:
             raise click.ClickException(str(exc)) from exc
 
+    @_cmd(
+        "autopilot",
+        "--target --date-col --covariates --backend --cutoff --unit-col --treated-unit",
+        "--seed:int --n-cores:int --n-samples:int --max-correction-rounds:int --model-config",
+        opt(
+            "--met-shifts",
+            "--counterfactual-met-shifts",
+            help="Meteorological shifts as a JSON object.",
+        ),
+        opt("--out", "--output-dir", "--out-dir", type=P_DIR, required=True),
+    )
+    def autopilot_cmd(input: Path, **opts: Any) -> None:
+        """Run diagnostic-driven modelling and write a summary and scientific capsule."""
+        from ..core.exceptions import NormetError
+        from ..pipeline import AutopilotConfig, run_autopilot
+
+        out = opts.pop("out")
+        target = opts.pop("target")
+        predictors = _split_csv(opts.pop("covariates"))
+        date_col = opts.pop("date_col")
+        samples = opts.pop("n_samples")
+        settings = _parse_model_config(opts.pop("model_config")) or {}
+        try:
+            shifts = json.loads(opts["met_shifts"]) if opts.get("met_shifts") else None
+            opts.pop("met_shifts", None)
+            if shifts is not None and not isinstance(shifts, dict):
+                raise ValueError("--met-shifts requires a JSON object")
+            cfg = AutopilotConfig(
+                output_dir=out,
+                model_config=settings,
+                normalise_config={"n_samples": samples} if samples is not None else {},
+                counterfactual_met_shifts=shifts,
+                **{k: v for k, v in opts.items() if v is not None},
+            )
+            result = run_autopilot(
+                _load_table(input), target, config=cfg, covariates=predictors, date_col=date_col
+            )
+        except (NormetError, ValueError, TypeError, ImportError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(result.summary())
+        click.echo(f"Capsule {result.capsule_path}")
+
+    @_cmd("verify-capsule")
+    def verify_capsule_cmd(input: Path) -> None:
+        """Verify manifest, filenames and digests. Exit nonzero for invalid archives."""
+        from ..agent.epistemic import verify_scientific_capsule
+
+        verification = verify_scientific_capsule(input)
+        if not verification.ok:
+            raise click.ClickException("\n".join(verification.errors))
+        click.echo(f"Verified {verification.checked_files} files.")
+
     # ---- do-all, train, normalise ----
     integration_options = (
         "--paired/--no-paired",

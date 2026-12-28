@@ -13,6 +13,7 @@ from .assistant_shared import (
     AUTO_RETRIES,
     AUTO_RETRY_WAIT,
     AUTO_STALLS,
+    CLAIM_RETRY_PROMPT,
     DEFAULT_MAX_ROUNDS,
     UNPARSED,
     split_next,
@@ -80,6 +81,9 @@ class AgenticLoopConfig:
     reraise_on_exception: bool = False
     mutate_call_arguments: bool = True
     reset_round_on_retry: bool = False
+    research_graph: Any = None
+    autonomy_budget: Any = None
+    claim_auditor: Callable[[str], dict[str, Any]] | None = None
 
 
 def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
@@ -88,8 +92,19 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
     free_waits = int(cfg.free_waits)
     nudged: list[str] | None = None
     last_suggestion: str | None = None
+    budget = cfg.autonomy_budget
+    correction_attempts = 0
+    max_corr = budget.max_correction_rounds if budget is not None else 1
+
+    def _exhausted() -> str:
+        cfg.mend_messages("(stopped: autonomy budget exceeded)")
+        if cb.on_note is not None:
+            cb.on_note("Autonomy budget exhausted or tool outside the allowlist.")
+        return "budget_exceeded"
 
     def _left() -> list[str]:
+        if cfg.auto and cfg.research_graph is not None:
+            return [node.action for node in cfg.research_graph.ready_nodes()]
         if not cfg.auto or cfg.chain_left is None:
             return []
         try:
@@ -125,14 +140,20 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                 if cb.on_stopped is not None:
                     cb.on_stopped(None)
                 return "stopped"
+            if budget is not None:
+                if not budget.check_available():
+                    return _exhausted()
+                budget.consumed_rounds += 1
             cfg.mend_messages(None)
             tools = list(cfg.get_tools())
+            if budget is not None and budget.allowed_tools is not None:
+                tools = [t for t in tools if t.name in budget.allowed_tools]
             by_name = {t.name: t for t in tools}
             streamed_text = streamed_reasoning = False
 
             def _on_text(chunk: str) -> None:
                 nonlocal streamed_text
-                if chunk and not cfg.is_cancelled():
+                if chunk and not cfg.is_cancelled() and cfg.claim_auditor is None:
                     streamed_text = True
                     if cb.on_text_delta is not None:
                         cb.on_text_delta(chunk)
@@ -147,6 +168,8 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
             try:
                 sig = inspect.signature(cfg.model.chat).parameters
                 payload, sys_prompt = cfg.prepare_payload(cfg.messages), cfg.system_prompt()
+                if cfg.research_graph is not None:
+                    sys_prompt += "\n" + cfg.research_graph.compact_status_text()
                 if {"on_text", "on_reasoning", "should_stop"} <= set(sig):
                     reply = cfg.model.chat(
                         sys_prompt,
@@ -201,6 +224,41 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
             reasoning_text = str(getattr(reply, "reasoning", None) or "")
             calls = list(getattr(reply, "calls", None) or ())
             stored_text = clean_text if cfg.strip_next_from_messages else raw_text
+            if budget is not None and (
+                budget.elapsed_seconds >= budget.max_wall_seconds
+                or (
+                    calls
+                    and (
+                        budget.consumed_jobs + len(calls) > budget.max_jobs
+                        or any(not budget.check_available(c.name) for c in calls)
+                    )
+                )
+            ):
+                return _exhausted()
+            if cfg.claim_auditor is not None and stored_text.strip():
+                audit = cfg.claim_auditor(stored_text)
+                if (
+                    audit.get("blocking_violation")
+                    or audit.get("blocking")
+                    or audit.get("blocking_violations")
+                ):
+                    last_suggestion = None
+                    if max_corr == 0:
+                        return _exhausted() if budget is not None else "claim_blocked"
+                    if correction_attempts >= max_corr or rounds >= cfg.max_rounds:
+                        if cb.on_error is not None:
+                            cb.on_error("Claim audit blocked the response.")
+                        return "claim_blocked"
+                    if budget is not None:
+                        if not budget.check_available(correction=True):
+                            return _exhausted()
+                        budget.consumed_corrections += 1
+                    correction_attempts += 1
+                    cfg.messages.append({"role": "assistant", "text": stored_text, "calls": []})
+                    cfg.messages.append(
+                        {"role": "user", "content": CLAIM_RETRY_PROMPT + str(audit)}
+                    )
+                    continue
 
             if not calls and not stored_text.strip():
                 why = extract_finish_reason(reply) or "none given"
@@ -318,6 +376,8 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                 )
             )
             if can_parallel:
+                if budget is not None:
+                    budget.consumed_jobs += len(prepared)
                 for c, _t, call_args, _p in prepared:
                     if cb.on_call is not None:
                         cb.on_call(c, dict(call_args) if isinstance(call_args, dict) else {})
@@ -363,6 +423,10 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                     elif problem:
                         text, error = problem, True
                     else:
+                        if budget is not None:
+                            if not budget.check_available(c.name):
+                                return _exhausted()
+                            budget.consumed_jobs += 1
                         try:
                             text = str(t.fn(**call_args))
                             cfg.called.add(c.name)

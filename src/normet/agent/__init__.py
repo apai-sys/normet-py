@@ -22,7 +22,109 @@ What a tool gives back is normet's own readings: every number an assistant
 quotes should be one it was given.
 """
 
-from .jobs import JobStore
-from .tools import EXAMPLES, FIGURES, Tools
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
 
-__all__ = ["EXAMPLES", "FIGURES", "JobStore", "Tools"]
+if TYPE_CHECKING:
+    from .epistemic import (
+        CapsuleVerification,
+        ClaimAuditResult,
+        ClaimKind,
+        ClaimLedger,
+        ClaimViolation,
+        DiagnosticSignals,
+        EpistemicAudit,
+        EpistemicFinding,
+        EpistemicVerdict,
+        FactRecord,
+        FactStore,
+        audit_claims,
+        evaluate_epistemic_audit,
+        export_scientific_capsule,
+        extract_diagnostic_signals,
+        verify_scientific_capsule,
+    )
+    from .jobs import JobStore
+    from .research_graph import (
+        AutonomyBudget,
+        AutonomyLevel,
+        HypothesisNode,
+        NodeStatus,
+        ResearchGraph,
+        default_deweather_graph,
+    )
+    from .tools import EXAMPLES, FIGURES, Tools
+
+_EXPORTS = {
+    **dict.fromkeys(["EXAMPLES", "FIGURES", "Tools"], ".tools"),
+    **dict.fromkeys(["JobStore"], ".jobs"),
+    **dict.fromkeys(
+        [
+            "ClaimKind",
+            "EpistemicVerdict",
+            "DiagnosticSignals",
+            "extract_diagnostic_signals",
+            "EpistemicFinding",
+            "EpistemicAudit",
+            "evaluate_epistemic_audit",
+            "FactRecord",
+            "FactStore",
+            "ClaimViolation",
+            "ClaimAuditResult",
+            "ClaimLedger",
+            "audit_claims",
+            "CapsuleVerification",
+            "export_scientific_capsule",
+            "verify_scientific_capsule",
+        ],
+        ".epistemic",
+    ),
+    **dict.fromkeys(
+        [
+            "AutonomyLevel",
+            "AutonomyBudget",
+            "HypothesisNode",
+            "NodeStatus",
+            "ResearchGraph",
+            "default_deweather_graph",
+        ],
+        ".research_graph",
+    ),
+}
+__all__ = [
+    "EXAMPLES",
+    "FIGURES",
+    "Tools",
+    "JobStore",
+    "ClaimKind",
+    "EpistemicVerdict",
+    "DiagnosticSignals",
+    "extract_diagnostic_signals",
+    "EpistemicFinding",
+    "EpistemicAudit",
+    "evaluate_epistemic_audit",
+    "FactRecord",
+    "FactStore",
+    "ClaimViolation",
+    "ClaimAuditResult",
+    "ClaimLedger",
+    "audit_claims",
+    "CapsuleVerification",
+    "export_scientific_capsule",
+    "verify_scientific_capsule",
+    "AutonomyLevel",
+    "AutonomyBudget",
+    "HypothesisNode",
+    "NodeStatus",
+    "ResearchGraph",
+    "default_deweather_graph",
+]
+
+
+def __getattr__(name: str) -> Any:
+    """Keep stdlib assistant imports independent of data and plotting libraries."""
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(_EXPORTS[name], __name__), name)
+    globals()[name] = value
+    return value

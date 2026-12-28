@@ -38,6 +38,7 @@ FIGURES: dict[str, str] = {
     "imputation": "observed series with imputed gaps and predictive interval (an imputation CSV)",
 }
 _OUTPUTS = {
+    "autopilot": "autopilot_summary.json",
     "do_all": "normalised.csv",
     "decompose": "decomposition.csv",
     "deweather": "normalised.csv",
@@ -285,6 +286,104 @@ class Tools:
             argv += prefix
         argv += self._options(**opts) + [fl for cond, fl in flags if cond] + (tail or [])
         return self._start(kind, argv, label)
+
+    def epistemic_audit(
+        self, signals: dict[str, Any], claim_kind: str = "general", alpha: float = 0.05
+    ) -> str:
+        """Assess a diagnostic signal dictionary without opening any files."""
+        from typing import cast
+
+        from .epistemic import ClaimKind, DiagnosticSignals, evaluate_epistemic_audit
+
+        audit = evaluate_epistemic_audit(
+            DiagnosticSignals.from_dict(signals),
+            claim_kind=cast(ClaimKind, claim_kind),
+            alpha=alpha,
+        )
+        return json.dumps(audit.to_dict(), allow_nan=False)
+
+    def start_autopilot(
+        self,
+        target: str | None = None,
+        covariates: list[str] | None = None,
+        data: str | None = None,
+        example: str | None = None,
+        backend: str = "lightgbm",
+        unit_col: str | None = None,
+        treated_unit: str | None = None,
+        cutoff: str | None = None,
+        counterfactual_met_shifts: dict[str, float] | None = None,
+        seed: int = 42,
+        n_samples: int | None = None,
+        n_cores: int | None = None,
+        max_correction_rounds: int = 2,
+        label: str = "",
+    ) -> str:
+        """Run the autopilot in a managed job folder with its own capsule."""
+        source = self.path(self._source(data, example))
+        return self._start_cli(
+            "autopilot",
+            "autopilot",
+            src=source,
+            target=target,
+            covariates=covariates,
+            backend=backend,
+            unit_col=unit_col,
+            treated_unit=treated_unit,
+            cutoff=cutoff,
+            seed=seed,
+            met_shifts=json.dumps(counterfactual_met_shifts, allow_nan=False)
+            if counterfactual_met_shifts
+            else None,
+            n_samples=n_samples,
+            n_cores=n_cores,
+            max_correction_rounds=max_correction_rounds,
+            label=label,
+            out=".",
+        )
+
+    def export_capsule(
+        self,
+        out: str,
+        signals: dict[str, Any],
+        facts: dict[str, Any] | None = None,
+        artifacts: list[str] | None = None,
+        claim_kind: str = "general",
+        commands: list[str] | None = None,
+    ) -> str:
+        """Archive grounded results with a newly evaluated verdict."""
+        from typing import cast
+
+        from .epistemic import (
+            ClaimKind,
+            DiagnosticSignals,
+            FactStore,
+            evaluate_epistemic_audit,
+            export_scientific_capsule,
+        )
+
+        destination = self.path(out, must_exist=False)
+        files = [self.path(item) for item in artifacts or []]
+        if not destination.lower().endswith(".zip"):
+            raise ValueError("The capsule destination must be a .zip file")
+        evidence = DiagnosticSignals.from_dict(signals)
+        audit = evaluate_epistemic_audit(evidence, claim_kind=cast(ClaimKind, claim_kind))
+        return str(
+            export_scientific_capsule(
+                destination,
+                signals=evidence,
+                epistemic_audit=audit,
+                facts=FactStore.from_dict(facts or {}),
+                artifacts=files,
+                commands=commands or [],
+            )
+        )
+
+    def verify_capsule(self, path: str) -> str:
+        """Verify an archive without extracting any members."""
+        from .epistemic import verify_scientific_capsule
+
+        return json.dumps(verify_scientific_capsule(self.path(path)).to_dict())
 
     def start_do_all(
         self,
@@ -1323,6 +1422,13 @@ class Tools:
         if kind == "do_all" and os.path.exists(os.path.join(folder, "run.joblib")):
             return self.read_run(os.path.join(folder, "run.joblib"))
         if not os.path.isfile(out):
+            return ""
+        if kind == "autopilot":
+            summary = self._read_optional_json(out)
+            if summary:
+                return json.dumps(
+                    {k: summary[k] for k in ("selected_route", "epistemic_audit", "arbitration")}
+                )
             return ""
         argv = job.get("argv", [])
         text = self.read_result(

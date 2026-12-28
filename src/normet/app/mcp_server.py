@@ -59,8 +59,16 @@ CORE_TOOLS = frozenset(
     }
 )
 
+_L4_METHODS = (
+    ("epistemic_audit", "Evaluate scientific diagnostic signals and return findings and verdict."),
+    ("start_autopilot", "Start an audited de-weathering, SCM or scenario job with capsule output."),
+    ("export_capsule", "Export a checksummed scientific capsule under an allowed folder."),
+    ("verify_capsule", "Verify capsule structure, manifest and every member without extraction."),
+)
+
 # Table-driven mapping from Tools method name -> concise MCP description.
 _MCP_METHODS: tuple[tuple[str, str], ...] = (
+    *_L4_METHODS,
     ("list_examples", "List bundled example tables; pass example=<name> to other tools."),
     (
         "inspect_data",
@@ -196,7 +204,7 @@ def _bind_tool(tools_cls: type, target: Any, method_name: str) -> Callable[..., 
 
 
 def build_server(tools: Any = None, toolset: str = "all") -> Any:
-    """Build the MCP server over *tools* ('all' = 34 tools, 'core' = 14 tools)."""
+    """Build the MCP server ('all' = 38 tools, 34 for legacy providers, 'core' = 14)."""
     if toolset not in ("all", "core"):
         raise ValueError(f"Unknown toolset {toolset!r}; expected 'all' or 'core'.")
     from ..agent.tools import FIGURES, Tools
@@ -214,6 +222,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
     # drifts from the method it forwards to (one did, and every call then failed
     # with a TypeError on arguments Tools.start_do_all never had).
     for method_name, desc in _MCP_METHODS:
+        if (method_name, desc) in _L4_METHODS and not callable(getattr(t, method_name, None)):
+            continue
         fn = _bind_tool(Tools, t, method_name)
         _register(f"normet_{method_name}", fn, desc or (fn.__doc__ or ""))
 

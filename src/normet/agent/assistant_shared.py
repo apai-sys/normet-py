@@ -27,6 +27,10 @@ DEFAULT_MAX_ROUNDS = 40
 DEFAULT_OUTPUT_LIMIT = 12000
 
 CHAIN = ("data", "setup", "train", "normalise", "decompose")
+CLAIM_RETRY_PROMPT = (
+    "The claim audit blocked your reply. Restate it using only supported facts, "
+    "respect any REFUSED verdict and explain the limitations. Audit findings follow.\n"
+)
 REPLY_IN = {"en": "English", "zh": "Simplified Chinese (简体中文)"}
 UNPARSED = (
     "Your call's arguments were not valid JSON -- most likely cut off at your output "
@@ -418,6 +422,7 @@ __all__ = [
     "AUTO_RETRY_WAIT",
     "AUTO_STALLS",
     "CHAIN",
+    "CLAIM_RETRY_PROMPT",
     "DEFAULT_MAX_ROUNDS",
     "DEFAULT_OUTPUT_LIMIT",
     "KEYCHAIN_SERVICE",
