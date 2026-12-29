@@ -27,7 +27,7 @@ enum SelfTest {
             check("bridge ping ok", (try await client.call("ping"))["ok"]?.boolValue == true)
             let info = EngineInfo(try await client.call("info"))
             check("info decodes version", !(info?.version.isEmpty ?? true), info?.version ?? "—")
-            check("info includes the commands the panels run", ["do-all", "train", "normalise", "world-model"].allSatisfy { info?.commands.contains($0) ?? false })
+            check("info includes the commands the panels run", ["do-all", "train", "normalise", "analyse decompose", "audit cv", "scm run"].allSatisfy { info?.commands.contains($0) ?? false })
             let examples = (try await client.call("examples")).arrayValue?.compactMap(ExampleTable.init) ?? []
             check("examples listed", !examples.isEmpty, examples.map(\.key).joined(separator: ", "))
             if let first = examples.first {

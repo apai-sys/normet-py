@@ -185,6 +185,7 @@ their state from the folder.
 Two ways, neither of which changes the protocol:
 
 1. **A new CLI command** — `start` already takes any `command` array, so a panel
-   form that assembles `["world-model", path, …]` needs no bridge change.
+   form that assembles `["do-all", path, "--engine", "world_model", …]` needs no
+   bridge change.
 2. **A new read-only view** — `series` and `readings` read any CSV the engine
    wrote, so a new chart over an existing result needs neither.

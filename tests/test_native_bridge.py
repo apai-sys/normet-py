@@ -47,17 +47,18 @@ def test_info_names_the_engine_and_its_commands(bridge):
     # The whole command surface is advertised, including the newest jobs.
     for command in (
         "do-all",
-        "world-model",
-        "cluster-trajectories",
-        "screen-aq",
-        "lag",
+        "train",
+        "normalise",
+        "transport cluster",
+        "audit screen",
+        "audit lag",
         "figure",
-        "trend-breaks",
-        "calibration",
-        "select-donors",
-        "scm-donut",
-        "scm-screen",
-        "prepare-panel",
+        "analyse trend-breaks",
+        "audit calibration",
+        "scm select-donors",
+        "scm donut",
+        "scm screen",
+        "scm prepare-panel",
     ):
         assert command in result["commands"]
 
@@ -3879,7 +3880,7 @@ def test_bridge_causal_physics_methods(
 
     # 5. fuse_blh (zero-sonde latent BLH RTS Kalman fusion)
     assert (
-        "fuse_blh"
+        "physics fuse-blh"
         in bridge.handle({"id": 105, "method": "info", "params": {}})["result"]["commands"]
     )
     r_fuse = bridge.handle(

@@ -65,20 +65,20 @@ enum PaletteCatalog {
             act("act-normalise", "Normalise", "归一化", detail: "normalise", shortcut: "⇧⌘R", symbol: "play.fill", enabled: model.canNormalise) { m in
                 m.panel = .normalise; Task { await m.runNormalise() }
             },
-            act("act-decompose", "Decompose", "因子分解", detail: "decompose", symbol: Panel.decompose.symbol, enabled: model.canDecompose) { m in
+            act("act-decompose", "Decompose", "因子分解", detail: "analyse decompose", symbol: Panel.decompose.symbol, enabled: model.canDecompose) { m in
                 Task { await m.runDecompose() }
             },
-            act("act-world-model", "Fit separable world model", "拟合可分离世界模型", detail: "world-model", symbol: Panel.worldModel.symbol,
+            act("act-world-model", "Fit separable world model", "拟合可分离世界模型", detail: "do-all --engine world_model", symbol: Panel.worldModel.symbol,
                 enabled: model.tablePath != nil && !model.target.isEmpty && !model.covariateList.isEmpty && !model.busy) { m in
                 Task { await m.runWorldModel() }
             },
-            act("act-events", "Find events", "识别异常事件", detail: "events", symbol: Panel.events.symbol,
+            act("act-events", "Find events", "识别异常事件", detail: "analyse events", symbol: Panel.events.symbol,
                 enabled: model.eventsRequest() != nil && !model.busy) { m in Task { await m.runEvents() } },
-            act("act-screen", "Screen the target (QA/QC)", "筛查目标（QA/QC）", detail: "screen-aq", symbol: "checklist",
+            act("act-screen", "Screen the target (QA/QC)", "筛查目标（QA/QC）", detail: "audit screen", symbol: "checklist",
                 enabled: model.screenRequest() != nil && !model.busy) { m in m.panel = .data; Task { await m.runScreen() } },
-            act("act-lag", "Diagnose the lag structure", "诊断滞后结构", detail: "lag", symbol: "waveform.path",
+            act("act-lag", "Diagnose the lag structure", "诊断滞后结构", detail: "audit lag", symbol: "waveform.path",
                 enabled: model.lagRequest() != nil && !model.busy) { m in m.panel = .data; Task { await m.runLag() } },
-            act("act-cluster", "Cluster the trajectories", "对轨迹聚类", detail: "cluster-trajectories", symbol: "wind",
+            act("act-cluster", "Cluster the trajectories", "对轨迹聚类", detail: "transport cluster", symbol: "wind",
                 enabled: model.canCluster) { m in m.panel = .transport; Task { await m.runClusters() } },
             act("act-figure", "Publication figure studio & export…", "出版级图件排版与导出…", detail: "Elsevier / Nature / Copernicus / ACS · PDF/SVG/EPS/TIFF", shortcut: "⇧⌘P", symbol: "printer",
                 enabled: !model.availableFigureKinds.isEmpty) { $0.openPrintFigure() },

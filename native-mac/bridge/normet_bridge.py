@@ -2112,14 +2112,18 @@ def _print_figure(params: dict[str, Any]) -> dict[str, Any]:
 
 # ----------------------------------------------------------- info, job RPCs & dispatch
 _COMMANDS = [
-    "do-all", "train", "normalise", "decompose", "deweather", "finetune", "normalise-ox",
-    "normalise-regime", "world-model", "world-benchmark", "icn-decompose", "shapley-interactions",
-    "met-features", "benchmark", "invert-footprints", "invert-source", "footprint-matrix",
-    "cluster-trajectories", "scm", "scm-donut", "scm-staggered", "scm-screen", "prepare-panel",
-    "select-donors", "honest-did", "cv", "impute", "backtest", "calibration", "events", "trend",
-    "trend-breaks", "diagnose", "audit_mediation", "audit_eiv", "calibrate_met", "fuse_blh",
-    "rolling", "pdp", "chronos-pdp", "chronos-attention", "embed-sites", "uncertainty",
-    "screen-aq", "lag", "figure", "report",
+    "do-all", "train", "normalise",
+    "analyse decompose", "analyse shapley", "analyse trend", "analyse trend-breaks",
+    "analyse rolling", "analyse events", "analyse tails", "analyse pdp", "analyse uncertainty",
+    "audit diagnose", "audit mediation", "audit eiv", "audit feedback",
+    "audit screen", "audit lag", "audit cv", "audit backtest", "audit calibration",
+    "physics ox", "physics regime", "physics path", "physics tracer",
+    "physics calibrate-met", "physics fuse-blh", "physics simex", "physics features", "physics rollout",
+    "scm run", "scm select-donors", "scm donut", "scm honest-did", "scm staggered", "scm screen", "scm prepare-panel",
+    "transport cluster", "transport footprint", "transport invert", "transport invert-multisite",
+    "chronos finetune", "chronos decompose", "chronos impute", "chronos pdp", "chronos attention", "chronos embed-sites",
+    "lab inspect-run", "lab autopilot", "lab study", "lab monitor", "lab verify-capsule", "lab benchmark", "lab world-benchmark",
+    "figure", "report", "info",
 ]
 
 
@@ -2127,136 +2131,10 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
     return {"version": _mod("normet").__version__, "python": _mod("platform").python_version(), "repo": _REPO, "executable": _python(), "jobs": jobs().home, "commands": list(_COMMANDS)}
 
 
-_LEGACY_SUBCOMMAND_MAP: dict[str, tuple[str, ...]] = {
-    "decompose": ("analyse", "decompose"),
-    "shapley-interactions": ("analyse", "shapley"),
-    "trend": ("analyse", "trend"),
-    "trend-breaks": ("analyse", "trend-breaks"),
-    "rolling": ("analyse", "rolling"),
-    "events": ("analyse", "events"),
-    "tail-extremes": ("analyse", "tails"),
-    "pdp": ("analyse", "pdp"),
-    "uncertainty": ("analyse", "uncertainty"),
-    "diagnose": ("audit", "diagnose"),
-    "audit-mediation": ("audit", "mediation"),
-    "audit-eiv": ("audit", "eiv"),
-    "audit-feedback": ("audit", "feedback"),
-    "screen-aq": ("audit", "screen"),
-    "lag": ("audit", "lag"),
-    "cv": ("audit", "cv"),
-    "backtest": ("audit", "backtest"),
-    "calibration": ("audit", "calibration"),
-    "normalise-ox": ("physics", "ox"),
-    "normalise-regime": ("physics", "regime"),
-    "normalise-path": ("physics", "path"),
-    "normalise-tracer": ("physics", "tracer"),
-    "calibrate-met": ("physics", "calibrate-met"),
-    "fuse-blh": ("physics", "fuse-blh"),
-    "simex-deweather": ("physics", "simex"),
-    "met-features": ("physics", "features"),
-    "world-rollout": ("physics", "rollout"),
-    "scm": ("scm", "run"),
-    "select-donors": ("scm", "select-donors"),
-    "scm-donut": ("scm", "donut"),
-    "honest-did": ("scm", "honest-did"),
-    "scm-staggered": ("scm", "staggered"),
-    "scm-screen": ("scm", "screen"),
-    "prepare-panel": ("scm", "prepare-panel"),
-    "cluster-trajectories": ("transport", "cluster"),
-    "footprint-matrix": ("transport", "footprint"),
-    "invert-source": ("transport", "invert"),
-    "invert-footprints": ("transport", "invert-multisite"),
-    "finetune": ("chronos", "finetune"),
-    "icn-decompose": ("chronos", "decompose"),
-    "impute": ("chronos", "impute"),
-    "chronos-pdp": ("chronos", "pdp"),
-    "chronos-attention": ("chronos", "attention"),
-    "embed-sites": ("chronos", "embed-sites"),
-    "inspect-run": ("lab", "inspect-run"),
-    "autopilot": ("lab", "autopilot"),
-    "lab": ("lab", "study"),
-    "monitor": ("lab", "monitor"),
-    "verify-capsule": ("lab", "verify-capsule"),
-    "benchmark": ("lab", "benchmark"),
-    "world-benchmark": ("lab", "world-benchmark"),
-}
-
-
-def _translate_cli_argv(raw: list[str]) -> list[str]:
-    """Map legacy flat CLI arrays from the Swift app onto the grouped v1.0 CLI."""
-    if not raw:
-        return raw
-    head, rest = raw[0], list(raw[1:])
-    if head in _LEGACY_SUBCOMMAND_MAP:
-        if head == "scm" and rest and rest[0] in ("run", "select-donors", "donut", "honest-did", "staggered", "screen", "prepare-panel"):
-            return raw
-        if head == "lab" and rest and rest[0] in ("inspect-run", "autopilot", "study", "monitor", "verify-capsule", "benchmark", "world-benchmark"):
-            return raw
-        return [*_LEGACY_SUBCOMMAND_MAP[head], *rest]
-    if head == "deweather":
-        mapped = [
-            "--covariates" if tok == "--met-vars" else ("--chronos-mode" if tok == "--method" else tok)
-            for tok in rest
-        ]
-        return ["do-all", "--engine", "chronos", *mapped]
-    if head == "world-model":
-        mapped = [
-            "--covariates"
-            if tok == "--met"
-            else (
-                "--wm-backend"
-                if tok == "--model-backend"
-                else (
-                    "--integration"
-                    if tok == "--method"
-                    else ("--no-paired" if tok == "--unpaired" else tok)
-                )
-            )
-            for tok in rest
-        ]
-        return ["do-all", "--engine", "world_model", *mapped]
-    if head == "normalise":
-        return ["normalise", *("--integration" if t == "--method" else t for t in rest)]
-    if head == "do-all" and any(t in ("--backend", "--normalise-method", "--cross-fit", "--no-cross-fit", "--method") for t in rest):
-        out = ["do-all"]
-        engine: str | None = None
-        i = 0
-        while i < len(rest):
-            tok = rest[i]
-            if tok == "--backend" and i + 1 < len(rest):
-                val = rest[i + 1]
-                if val in ("world_model", "chronos"):
-                    engine = val
-                elif val in ("chronos-2", "chronos-3"):
-                    engine = "chronos"
-                else:
-                    out.extend(["--tree-backend", val])
-                i += 2
-            elif tok == "--normalise-method" and i + 1 < len(rest):
-                if rest[i + 1] == "dml":
-                    engine = "dml"
-                i += 2
-            elif tok == "--cross-fit":
-                engine = "crossfit"
-                i += 1
-            elif tok == "--no-cross-fit":
-                i += 1
-            elif tok == "--method":
-                out.append("--integration")
-                i += 1
-            else:
-                out.append(tok)
-                i += 1
-        if engine is not None and "--engine" not in out:
-            out.extend(["--engine", engine])
-        return out
-    return raw
-
-
 def _start(params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(cmd := params.get("command"), list) or not cmd:
         raise ValueError("`command` is the CLI subcommand and its arguments")
-    return {"job": jobs().submit(_translate_cli_argv([str(a) for a in cmd]), label=str(params.get("label", "")))}
+    return {"job": jobs().submit([str(a) for a in cmd], label=str(params.get("label", "")))}
 
 
 def _script(params: dict[str, Any]) -> dict[str, Any]:

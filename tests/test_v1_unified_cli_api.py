@@ -277,87 +277,28 @@ def test_cli_do_all_rejects_legacy_flags_and_cross_engine_misuse(tmp_path: Path)
     )
 
 
-def test_native_bridge_translates_legacy_swift_commands() -> None:
+def test_native_bridge_advertises_v1_commands_without_legacy_shim() -> None:
     path = Path(__file__).resolve().parents[1] / "native-mac" / "bridge" / "normet_bridge.py"
     spec = importlib.util.spec_from_file_location("normet_bridge_v1_test", path)
     assert spec and spec.loader
     bridge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bridge)
 
-    tr = bridge._translate_cli_argv
-    assert tr(["do-all", "a.csv", "--target", "NO2"]) == ["do-all", "a.csv", "--target", "NO2"]
-    assert tr(
-        [
-            "do-all",
-            "a.csv",
-            "--backend",
-            "lightgbm",
-            "--normalise-method",
-            "dml",
-            "--method",
-            "fast",
-        ]
-    ) == [
-        "do-all",
-        "a.csv",
-        "--tree-backend",
-        "lightgbm",
-        "--integration",
-        "fast",
-        "--engine",
-        "dml",
-    ]
-    assert tr(["deweather", "a.csv", "--target", "NO2", "--met-vars", "ws", "--method", "icn"]) == [
-        "do-all",
-        "--engine",
-        "chronos",
-        "a.csv",
-        "--target",
-        "NO2",
-        "--covariates",
-        "ws",
-        "--chronos-mode",
-        "icn",
-    ]
-    assert tr(["deweather", "--target", "NO2", "a.csv", "--met-vars", "ws"]) == [
-        "do-all",
-        "--engine",
-        "chronos",
-        "--target",
-        "NO2",
-        "a.csv",
-        "--covariates",
-        "ws",
-    ]
-    assert tr(["world-model", "a.csv", "--target", "NO2", "--met", "ws", "--unpaired"]) == [
-        "do-all",
-        "--engine",
-        "world_model",
-        "a.csv",
-        "--target",
-        "NO2",
-        "--covariates",
-        "ws",
-        "--no-paired",
-    ]
-    assert tr(["normalise-ox", "a.csv", "--covariates", "ws"]) == [
-        "physics",
-        "ox",
-        "a.csv",
-        "--covariates",
-        "ws",
-    ]
-    assert tr(["scm", "p.csv", "--treated", "T"]) == ["scm", "run", "p.csv", "--treated", "T"]
-    assert tr(["scm", "run", "p.csv", "--treated", "T"]) == [
-        "scm",
-        "run",
-        "p.csv",
-        "--treated",
-        "T",
-    ]
-    assert tr(["normalise", "run.joblib", "--method", "fast"]) == [
-        "normalise",
-        "run.joblib",
-        "--integration",
-        "fast",
-    ]
+    assert not hasattr(bridge, "_translate_cli_argv")
+    assert not hasattr(bridge, "_LEGACY_SUBCOMMAND_MAP")
+    cli = _build_cli()
+    cli_paths: set[str] = set()
+
+    def _walk(grp: object, prefix: list[str]) -> None:
+        for name, cmd in getattr(grp, "commands", {}).items():
+            parts = [*prefix, name]
+            if hasattr(cmd, "commands"):
+                _walk(cmd, parts)
+            else:
+                cli_paths.add(" ".join(parts))
+
+    _walk(cli, [])
+    commands = set(bridge._COMMANDS)
+    assert commands == cli_paths
+    for legacy in ("deweather", "world-model", "normalise-ox", "screen-aq", "cluster-trajectories"):
+        assert legacy not in commands

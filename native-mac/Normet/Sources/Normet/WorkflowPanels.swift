@@ -196,7 +196,7 @@ struct CVCard: View {
                 Spacer(minLength: 0); Caption(L.text("\(model.cvFolds) folds · gap \(model.cvGap) rows", "\(model.cvFolds) 折 · 间隔 \(model.cvGap) 行"))
             }
             if model.usesWorldModel {
-                Caption(L.text("normet cv accepts the LightGBM and FLAML backends only; switch the backend on the Fit card to validate here.", "normet cv 只接受 LightGBM 与 FLAML 后端；请在上方“拟合”卡片切换后端后再验证。"))
+                Caption(L.text("normet audit cv accepts the LightGBM and FLAML backends only; switch the backend on the Fit card to validate here.", "normet audit cv 只接受 LightGBM 与 FLAML 后端；请在上方“拟合”卡片切换后端后再验证。"))
             }
             Rule()
             ActionRow(title: L.text("Run the folds", "运行前向验证"), symbol: "arrow.triangle.2.circlepath", hint: cvHint,

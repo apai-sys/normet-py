@@ -737,7 +737,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         if chemistryEngine {
             guard let path = tablePath else { return nil }
             let fit = fitSettings
-            var cmd = [engine == "ox" ? "normalise-ox" : "normalise-regime", path]
+            var cmd = ["physics", engine == "ox" ? "ox" : "regime", path]
             cmd += engine == "ox"
                 ? ["--o3-col", oxO3Column, "--no2-col", oxNO2Column, "--no-col", oxNOColumn.isEmpty ? "none" : oxNOColumn, "--unit", oxUnit]
                 : ["--target", fit.target, "--precursors", orderedPrecursors.joined(separator: ",")]
@@ -755,7 +755,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             guard let path = tablePath else { return nil }
             let fit = fitSettings
             if engine == "path" {
-                var cmd = ["normalise-path", path, "--target", fit.target, "--dispersion-vars", pathDispersionList.joined(separator: ","),
+                var cmd = ["physics", "path", path, "--target", fit.target, "--dispersion-vars", pathDispersionList.joined(separator: ","),
                            "--thermal-vars", orderedPathThermal.joined(separator: ","), "--backend", fit.backend,
                            "--n-samples", String(samples), "--seed", String(fit.split.seed)] + fit.modelConfigOptions
                 cmd.add("--conditional-k", pathConditionalK); cmd.flag("--log-transform", pathLogTransform)
@@ -767,14 +767,14 @@ private extension Dictionary where Key == String, Value == JSONValue {
                         NormaliseRecord(engine: engine, fit: fit, modelRun: nil, samples: samples, variables: pathDispersionList, pool: nil))
             }
             if engine == "tracer" {
-                var cmd = ["normalise-tracer", path, "--target", fit.target, "--tracer", tracerColumn, "--target-bg", tracerBgMode, "--tracer-bg", tracerBgMode]
+                var cmd = ["physics", "tracer", path, "--target", fit.target, "--tracer", tracerColumn, "--target-bg", tracerBgMode, "--tracer-bg", tracerBgMode]
                 let disp = covariateList.filter { $0 != tracerColumn && $0 != fit.target }
                 if !disp.isEmpty { cmd += ["--dispersion-vars", disp.joined(separator: ",")] }
                 return (cmd + ["--out", "normalised.csv"], NormaliseRecord(engine: engine, fit: fit, modelRun: nil, samples: 1, variables: [tracerColumn], pool: nil))
             }
             var covs = covariateList; if !covs.contains(simexNoisyVar) { covs.append(simexNoisyVar) }
             let nSim = max(2, simexReplicates)
-            var cmd = ["simex-deweather", path, "--target", fit.target, "--covariates", covs.joined(separator: ","),
+            var cmd = ["physics", "simex", path, "--target", fit.target, "--covariates", covs.joined(separator: ","),
                        "--noise-sd", "{\"\(simexNoisyVar)\": \(simexNoiseSD)}", "--noise-mode", simexNoiseMode,
                        "--extrapolant", simexExtrap, "--n-sim", String(nSim), "--method", "world_model", "--seed", String(fit.split.seed)]
             if simexErrorAutocorr > 0 { cmd += ["--error-autocorr", String(format: "%.2f", min(0.99, max(0.0, simexErrorAutocorr)))] }
@@ -784,7 +784,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         if zeroShotEngine {
             guard let path = tablePath else { return nil }
             let fit = fitSettings
-            var cmd = ["deweather", path, "--target", fit.target, "--met-vars", resampleList.joined(separator: ","), "--method", chronosMode] + tableDateOptions
+            var cmd = ["do-all", path, "--engine", "chronos", "--target", fit.target, "--covariates", resampleList.joined(separator: ","), "--chronos-mode", chronosMode] + tableDateOptions
             if chronosMode == "icn" {
                 cmd.flag("--log-transform", chronosLogTransform)
                 cmd.add("--pairing", chronosPairing, unless: "auto"); cmd.add("--point-estimate", chronosPointEstimate, unless: "median")
@@ -805,16 +805,16 @@ private extension Dictionary where Key == String, Value == JSONValue {
         if selfFitting {
             guard let path = tablePath else { return nil }
             fit = fitSettings
-            cmd = ["do-all", path, "--target", fit.target, "--covariates", fit.predictors.joined(separator: ",")] + fit.options
-            if engine == "dml" { cmd += ["--normalise-method", "dml"] + dmlNormaliseOptions }
-            else { cmd.append("--cross-fit"); if crossfitFolds != 5 { cmd += ["--cv-folds", String(crossfitFolds)] } }
+            cmd = ["do-all", path, "--engine", engine, "--target", fit.target, "--covariates", fit.predictors.joined(separator: ",")] + fit.doAllTreeOptions
+            if engine == "dml" { cmd += dmlNormaliseOptions }
+            else if crossfitFolds != 5 { cmd += ["--cv-folds", String(crossfitFolds)] }
         } else {
             guard let trained else { return nil }
             fit = trained.settings; cmd = ["normalise", trained.runPath, "--seed", String(trained.settings.split.seed)]
         }
         if !resamplesAllTogether { cmd += ["--resample-vars", resampleList.joined(separator: ",")] }
-        if engine == "mc" { cmd += ["--method", "mc"]; if !normaliseAuto { cmd += ["--n-samples", String(samples)] } }
-        else if effectiveIntegration != "auto" { cmd += ["--method", effectiveIntegration] }
+        if engine == "mc" { cmd += ["--integration", "mc"]; if !normaliseAuto { cmd += ["--n-samples", String(samples)] } }
+        else if effectiveIntegration != "auto" { cmd += ["--integration", effectiveIntegration] }
         let approximate = !fit.isWorldModel && ["standard", "crossfit"].contains(engine) && ["auto", "fast"].contains(effectiveIntegration)
         let strata = approximate && normaliseStrata != 160 ? normaliseStrata : nil
         let anchors = approximate && normaliseAnchors != 24 ? normaliseAnchors : nil
@@ -834,7 +834,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func finetuneRequest() -> [String]? {
         guard canFinetune, let path = tablePath, let output = finetuneOutput else { return nil }
         let fit = fitSettings
-        var cmd = ["finetune", path, "--target", fit.target, "--met-vars", covariateList.joined(separator: ","), "--mode", finetuneMode, "--steps", String(finetuneSteps)] + tableDateOptions
+        var cmd = ["chronos", "finetune", path, "--target", fit.target, "--met-vars", covariateList.joined(separator: ","), "--mode", finetuneMode, "--steps", String(finetuneSteps)] + tableDateOptions
         cmd.add("--batch-size", finetuneBatchSize); cmd.add("--learning-rate", finetuneLearningRate)
         return cmd + chronosWindowOptions + chronosDeviceAndModelOptions + ["--seed", String(fit.split.seed), "--out", output]
     }
@@ -852,7 +852,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
 
     func backtestRequest() -> [String]? {
         guard canBacktest, let path = tablePath else { return nil }
-        var cmd = ["backtest", path, "--target", fitSettings.target] + tableDateOptions
+        var cmd = ["audit", "backtest", path, "--target", fitSettings.target] + tableDateOptions
         if !covariateList.isEmpty { cmd += ["--met-vars", covariateList.joined(separator: ",")] }
         cmd.add("--horizon", backtestHorizon); cmd.add("--stride", backtestStride)
         if backtestCalibrate { cmd += ["--calibrate", "--calibration-frac", String(backtestCalibrationFrac)] }
@@ -879,11 +879,11 @@ private extension Dictionary where Key == String, Value == JSONValue {
         guard canDecompose, let path = tablePath else { return nil }
         let fit = fitSettings
         if decomposeChronos {
-            return ["icn-decompose", path, "--target", fit.target, "--met-vars", covariateList.joined(separator: ","),
+            return ["chronos", "decompose", path, "--target", fit.target, "--met-vars", covariateList.joined(separator: ","),
                     "--estimate", decomposeEstimate, "--include-diagnostics"]
                 + tableDateOptions + decomposePlayerOptions + chronosWindowOptions + chronosDeviceAndModelOptions + ["--seed", String(fit.split.seed), "--out", "decomposition.csv"]
         }
-        var cmd = ["decompose", path, "--target", fit.target, "--covariates", fit.predictors.joined(separator: ",")] + fit.options + ["--method", decomposeMethod]
+        var cmd = ["analyse", "decompose", path, "--target", fit.target, "--covariates", fit.predictors.joined(separator: ",")] + fit.options + ["--method", decomposeMethod]
         if decomposeNamesPlayers { cmd += decomposePlayerOptions }
         if decompositionDraws { cmd += ["--n-samples", String(samples)] }
         return cmd + ["--out", "decomposition.csv"]
@@ -894,7 +894,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func eventsRequest() -> [String]? {
         guard let input = normalisedPath else { return nil }
         ensureSeriesColumn()
-        var cmd = ["events", input, "--value-col", seriesColumn, "--method", eventsMethod]
+        var cmd = ["analyse", "events", input, "--value-col", seriesColumn, "--method", eventsMethod]
         if eventsMethod == "chronos" {
             if !covariateList.isEmpty { cmd += ["--covariates", covariateList.joined(separator: ",")] }
             cmd += ["--alpha", String(eventsAlpha)]; cmd.flag("--adaptive", eventsAdaptive)
@@ -913,11 +913,11 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func worldModelCommand() -> [String]? {
         guard let path = tablePath, !target.isEmpty, !covariateList.isEmpty else { return nil }
         let species = worldTargets.trimmed
-        var cmd = ["world-model", path, "--target", species.isEmpty ? target : species, "--met", covariateList.joined(separator: ","),
-                   "--met-head", metHead, "--model-backend", worldModelBackend]
-        cmd.add("--n-samples", worldModelSamples); cmd.add("--method", worldModelMethod, unless: "auto")
+        var cmd = ["do-all", path, "--engine", "world_model", "--target", species.isEmpty ? target : species, "--covariates", covariateList.joined(separator: ","),
+                   "--met-head", metHead, "--wm-backend", worldModelBackend]
+        cmd.add("--n-samples", worldModelSamples); cmd.add("--integration", worldModelMethod, unless: "auto")
         cmd.flag("--met-interactions", worldModelInteractions); cmd.add("--background", worldModelBackground, unless: "none")
-        cmd.flag("--unpaired", worldModelUnpaired); cmd.add("--seed", worldModelSeed)
+        cmd.flag("--no-paired", worldModelUnpaired); cmd.add("--seed", worldModelSeed)
         if worldModelBackend == "separable", metHead != "tree" { cmd += ["--model-out", "world_model.json.gz"] }
         return cmd + ["--out", "world_model.csv", "--summary", "world_model_summary.json"]
     }
@@ -945,12 +945,21 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
 
     static let configCommands: Set<String> = [
-        "do-all", "train", "normalise", "decompose", "deweather", "finetune", "icn-decompose", "benchmark",
-        "normalise-ox", "normalise-regime", "normalise-path", "normalise-tracer", "simex-deweather", "impute", "backtest", "events", "world-model", "scm", "cv",
+        "do-all", "train", "normalise",
+        "analyse decompose", "analyse events",
+        "audit cv", "audit backtest",
+        "physics ox", "physics regime", "physics path", "physics tracer", "physics simex",
+        "chronos finetune", "chronos decompose", "chronos impute",
+        "scm run", "lab benchmark",
     ]
+    private static func acceptsConfig(_ command: [String]) -> Bool {
+        guard let first = command.first else { return false }
+        if configCommands.contains(first) { return true }
+        return command.count >= 2 && configCommands.contains("\(first) \(command[1])")
+    }
     func optionsForRun(_ command: [String]) -> [String] {
         let cfg = configPath.trimmed
-        return (!cfg.isEmpty && command.first.map(Self.configCommands.contains) == true) ? command + ["--config", cfg] : command
+        return (!cfg.isEmpty && Self.acceptsConfig(command)) ? command + ["--config", cfg] : command
     }
     private func runJob(_ label: String, _ command: [String]?) async { if let command { await start(command, label: label) } }
     private func start(_ command: [String], label: String) async {
@@ -1109,7 +1118,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func runCV() async {
         guard canFit, let path = tablePath, !usesWorldModel else { return }
         let fit = fitSettings
-        await start(["cv", path, "--target", fit.target, "--covariates", fit.predictors.joined(separator: ",")] + fit.cvOptions
+        await start(["audit", "cv", path, "--target", fit.target, "--covariates", fit.predictors.joined(separator: ",")] + fit.cvOptions
             + ["--n-splits", String(cvFolds), "--gap", String(cvGap), "--out", "cv_scores.csv"], label: "cv")
     }
     private func readReading(_ path: String, kind: String, extra: [String: JSONValue] = [:]) async throws -> String {
@@ -1291,7 +1300,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var canImpute: Bool { tablePath != nil && !imputeColumn.isEmpty && !busy }
     func imputeRequest() -> [String]? {
         guard canImpute, let path = tablePath else { return nil }
-        var cmd = ["impute", path, "--target", imputeColumn, "--direction", imputeDirection] + tableDateOptions
+        var cmd = ["chronos", "impute", path, "--target", imputeColumn, "--direction", imputeDirection] + tableDateOptions
         if imputeUseMet, !covariateList.isEmpty { cmd += ["--met-vars", covariateList.joined(separator: ",")] }
         cmd.add("--max-gap", imputeMaxGap); cmd.add("--quantiles", imputeQuantiles); cmd.flag("--calibrate", imputeCalibrate)
         return cmd + chronosWindowOptions + chronosDeviceAndModelOptions + ["--out", "imputed.csv"]
@@ -1308,7 +1317,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var canScreen: Bool { tablePath != nil && !target.isEmpty && !busy }
     func screenRequest() -> [String]? {
         guard canScreen, let path = tablePath else { return nil }
-        var cmd = ["screen-aq", path, "--target", target, "--negative-action", screenNegative] + tableDateOptions
+        var cmd = ["audit", "screen", path, "--target", target, "--negative-action", screenNegative] + tableDateOptions
         cmd.add("--max-value", screenMaxValue); cmd.add("--min-value", screenMinValue, nonZero: true)
         let bounds = screenBounds.trimmedLines; if !bounds.isEmpty { cmd += ["--bounds", bounds] }
         cmd += screenFlatline > 0 ? ["--flatline-window", String(screenFlatline)] : ["--no-flatline"]
@@ -1326,7 +1335,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var canLag: Bool { tablePath != nil && !target.isEmpty && !busy }
     func lagRequest() -> [String]? {
         guard canLag, let path = tablePath else { return nil }
-        var cmd = ["lag", path, "--target", target, "--max-lag", String(lagMaxLag)] + tableDateOptions
+        var cmd = ["audit", "lag", path, "--target", target, "--max-lag", String(lagMaxLag)] + tableDateOptions
         cmd.add("--driver", lagDriver); cmd.append(lagPrewhiten ? "--prewhiten" : "--no-prewhiten")
         if lagMaxAR != 24 { cmd += ["--max-ar", String(lagMaxAR)] }
         if lagAlpha != 0.05 { cmd += ["--alpha", String(lagAlpha)] }
@@ -1488,7 +1497,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func invertRequest() -> [String]? {
         let specs = footprintSpecs.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard let series = transportSeries, !specs.isEmpty else { return nil }
-        var cmd = ["invert-footprints"] + specs.flatMap { ["--footprint", $0] } + ["--series", series]
+        var cmd = ["transport", "invert-multisite"] + specs.flatMap { ["--footprint", $0] } + ["--series", series]
         cmd.add("--date-col", invertDateCol); cmd.add("--unit-col", invertUnitCol); cmd.add("--value-col", invertValueCol); cmd.add("--region-cols", invertRegionCols)
         cmd.add("--spatial-alpha", invertSpatialAlpha, nonZero: true); cmd.add("--spatial-scale-km", invertSpatialScaleKm)
         cmd.add("--n-bootstrap", invertBootstraps); cmd.add("--seed", invertSeed); return cmd + ["--out", "inversion"]
@@ -1503,7 +1512,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     func clusterRequest() -> [String]? {
         guard canCluster else { return nil }
-        var cmd = ["cluster-trajectories", "--tdumps", clusterTdumps.trimmedLines, "--metric", clusterMetric]
+        var cmd = ["transport", "cluster", "--tdumps", clusterTdumps.trimmedLines, "--metric", clusterMetric]
         if clusterMetric == "angle", clusterUseRust { cmd += ["--backend", "rust"] }
         cmd.add("--n-clusters", clusterCount, above: 1); cmd.add("--min-hours", clusterMinHours); cmd.add("--site", clusterSite)
         cmd.add("--max-clusters", clusterMaxClusters); cmd.add("--n-points", clusterPoints); cmd.add("--z-scale", clusterZScale, nonZero: true)
@@ -1772,7 +1781,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func runPolar() async { await rpc("polar", polarParams()) { self.polar = PolarPayload($0) } }
 
     func benchmarkRequest(evaluate: Bool = false) -> [String]? {
-        var cmd = ["benchmark", "--family", benchFamily, "--n-days", String(benchDays)]
+        var cmd = ["lab", "benchmark", "--family", benchFamily, "--n-days", String(benchDays)]
         if benchFamily.hasPrefix("F6") { cmd += ["--interaction-lambda", String(benchLambda)]; cmd.add("--floor-clip-quantile", benchFloorQuantile) }
         cmd.add("--event-start-day", benchEventStartDay); cmd.add("--event-duration-days", benchEventDurationDays); cmd.add("--event-reduction-pct", benchEventReductionPct)
         cmd.add("--trend-pct-per-year", benchTrendPct, nonZero: true); cmd.add("--noise-sd", benchNoiseSD); cmd.add("--seed", benchSeed)
@@ -1809,7 +1818,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     func scmRequest() -> [String]? {
         guard let panel = panelPath, !treatedUnit.isEmpty, !cutoff.isEmpty else { return nil }
-        var cmd = ["scm", panel, "--treated", treatedUnit, "--cutoff", cutoff, "--backend", scmBackend]
+        var cmd = ["scm", "run", panel, "--treated", treatedUnit, "--cutoff", cutoff, "--backend", scmBackend]
         cmd.add("--donors", scmDonors); cmd.add("--date-col", scmDateCol); cmd.add("--unit-col", scmUnitCol); cmd.add("--outcome-col", scmOutcomeCol)
         if scmBackend == "deweathered" { cmd.add("--covariates", scmCovariates) }
         if scmBackend == "deweathered" { cmd.add("--resample-vars", scmResampleVars); cmd.add("--deweather-method", scmDeweatherMethod, unless: "dml") }

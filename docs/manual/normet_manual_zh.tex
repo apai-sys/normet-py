@@ -608,7 +608,7 @@ $\exp\bigl(-(\text{err}/\tau)^2\bigr)$ 加权，err 是该锚点的事实预报�
 \code{lead\_tau}、意外加权、分位数、模式）只是对抽样的算术。\code{ICNDrawBank} 保存两个
 方向的原始抽样，在 CPU 上重新导出估计：\code{save()} 写 gzip 压缩的 JSON，\code{load()}
 读回，\code{aggregate()} 按任意聚合设置返回新结果——一轮设计扫描因此只花一次 GPU。
-命令行用 \code{normet deweather --save-bank} 与 \code{--bank}，窗口在“归一化”面板上有
+命令行用 \code{normet do-all --engine chronos --chronos-mode icn --save-bank} 与 \code{--bank}，窗口在“归一化”面板上有
 Save\dots/Load\dots\ 按钮，MCP 工具也镜像了同样的能力。\code{decompose\_uncertainty()}
 把结果的方差拆成锚点之间的离散与锚点内抽样之间的离散两部分。
 
@@ -2066,59 +2066,62 @@ curves = nm.pdp(df_prep, model, var_list=["ws", "temp"])
 用实例讲每个领域，仓库 \code{notebooks/} 文件夹里的笔记本重现论文中的案例。
 
 \section{命令行}\label{sec:cli}
-装上 \code{cli} 扩展，\code{normet} 就能在 CSV 或 Parquet 文件上跑流水线：
+装上 \code{cli} 扩展，\code{normet} 提供 13 个顶层入口：统一的归一化命令（\code{normet do-all}，由
+\code{--engine}、\code{--integration} 与 \code{--climate} 三条正交轴控制）、两步复用
+（\code{train}、\code{normalise}）、7 个领域子命令组（\code{analyse}、\code{audit}、\code{physics}、
+\code{scm}、\code{transport}、\code{chronos}、\code{lab}）以及 3 个工具命令
+（\code{figure}、\code{report}、\code{info}）：
 \begin{lstlisting}[language=bash]
 normet do-all my1.csv --target NO2 \
     --covariates ws,wd,temp,RH,atmos_pres,blh,tcc,tp,ssrd,date_unix,day_julian,weekday,hour \
     --resample-vars ws,wd,temp,RH,atmos_pres,blh,tcc,tp,ssrd \
     --n-samples 300 --out normalised.csv --run-path my1_run
-normet report my1_run.joblib --out my1_report.html
-normet decompose my1.csv --target NO2 --covariates ... --method emission --out emi.csv
-normet scm ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --date-col date \
-    --unit-col code --outcome-col NO2_dw --backend scm --out scm.csv
-normet do-all my1.csv --target NO2 --normalise-method dml --control-variates \
+normet do-all my1.csv --target NO2 --engine dml --control-variates \
     --block-mode markov --block-hours 6 --covariates ... --out dw_dml.csv
-normet cv my1.csv --target NO2 --covariates ... --n-splits 5 --out cv.csv
-normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --out dw.csv
-normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --method icn \
-    --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
-normet normalise-ox site.csv --o3-col O3 --no2-col NO2 --no-col NO \
-    --covariates t2m,blh,ws --out ox.csv
-normet normalise-regime site.csv --target O3 --precursors NOx,CO \
-    --covariates t2m,blh,ws --out o3_regime.csv
-normet icn-decompose site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
-    --out icn_met.csv
-normet shapley-interactions site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
+normet do-all site.csv --target NO2,O3 --engine world_model \
+    --covariates t2m,blh,ws --out wm.csv
+normet do-all site.csv --target PM2.5 --engine chronos \
+    --covariates t2m,blh,u10,v10 --out dw.csv
+normet do-all site.csv --target PM2.5 --engine chronos --chronos-mode icn \
+    --covariates t2m,blh,u10,v10 --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
+normet report my1_run.joblib --out my1_report.html
+normet analyse decompose my1.csv --target NO2 --covariates ... --method emission --out emi.csv
+normet analyse shapley site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
     --out interactions.csv
-normet benchmark --family F3_titration --n-days 180 --out bench
-normet met-features my1.csv --include-memory --out my1_feat.csv
-normet invert-footprints --footprint A=fp_a.csv --footprint B=fp_b.csv \
+normet scm run ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --date-col date \
+    --unit-col code --outcome-col NO2_dw --backend scm --out scm.csv
+normet audit cv my1.csv --target NO2 --covariates ... --n-splits 5 --out cv.csv
+normet physics ox site.csv --o3-col O3 --no2-col NO2 --no-col NO \
+    --covariates t2m,blh,ws --out ox.csv
+normet physics regime site.csv --target O3 --precursors NOx,CO \
+    --covariates t2m,blh,ws --out o3_regime.csv
+normet physics features my1.csv --include-memory --out my1_feat.csv
+normet chronos decompose site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
+    --out icn_met.csv
+normet lab benchmark --family F3_titration --n-days 180 --out bench
+normet transport invert-multisite --footprint A=fp_a.csv --footprint B=fp_b.csv \
     --series wide.csv --out inv/
 normet info                     # version and the backends installed
 \end{lstlisting}
-每条命令都接受 \code{--config file.yaml}，键就是选项名；命令行上的选项覆盖文件里的。
+每条流水线命令都接受 \code{--config file.yaml}，键就是选项名；命令行上的选项覆盖文件里的。
 \code{--run-path} 还会存一个 \code{NormetRun} 档案（\code{.joblib} 加一个
 \code{.meta.json} 附属文件），\code{normet report} 可以把它转成 HTML 或 Markdown。
-22 个子命令：
+13 个顶层入口：
 \begin{center}\small
 \begin{tabular}{@{}p{3.5cm}p{11.4cm}@{}}
 \toprule
 命令 & 作用 \\
 \midrule
-\code{do-all} & 准备、训练、归一化；\code{--normalise-method dml}、\code{--control-variates}、\code{--block-mode markov} \\
-\code{deweather} & Chronos 零样本去气象化；\code{--method icn}、\code{--surprise-tau}、\code{--save-bank}/\code{--bank} \\
-\code{normalise-ox}, \code{normalise-regime} & 守恒 O\textsubscript{x} 与前体物体制去气象化 \\
-\code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & 排放/气象分解、上下文内分组 Shapley、二阶交互分解 \\
-\code{scm} & 合成控制；后端 \code{ascm}、\code{sdid}、\code{did}、\code{mcnnm}、\code{robust}、\code{deweathered}、\code{transport}、\code{chronos} \\
-\code{cv} & 前向滚动交叉验证 \\
-\code{impute}, \code{backtest}, \code{events} & Chronos 缺口插补、概率回测、事件检测 \\
-\code{benchmark} & 生成 F1--F6 记录并对归一化序列打分 \\
-\code{met-features} & 派生气象物理特征 \\
-\code{trend}, \code{rolling} & 趋势检验与可信区间；滚动窗口归一化 \\
-\code{pdp}, \code{uncertainty} & 由运行档案算部分依赖与气象/模型形式的不确定性分解 \\
-\code{world-model} & 拟合可分离潜空间世界模型并对其物种去气象化 \\
-\code{invert-footprints} & 跨受体联合足迹反演 \\
-\code{report}, \code{info} & 由运行档案生成 HTML/Markdown；版本与已装后端 \\
+\code{do-all} & 统一气象归一化：\code{--engine}（\code{tree}、\code{crossfit}、\code{dml}、\code{world\_model}、\code{chronos}、\code{shock\_ssm}、\code{iv}）、\code{--integration}（\code{auto}、\code{exact}、\code{fast}、\code{mc}）与 \code{--climate}（\code{record}、\code{static}、\code{shifting}、\code{dual\_penalty}） \\
+\code{train}, \code{normalise} & 两步拟合归档（\code{--backend lightgbm|flaml|world\_model}）与复用归一化（\code{--integration}、\code{--resample-data}、\code{--auto}） \\
+\code{analyse ...} & \code{decompose}、\code{shapley}、\code{trend}、\code{trend-breaks}、\code{rolling}、\code{events}、\code{tails}、\code{pdp}、\code{uncertainty} \\
+\code{audit ...} & \code{diagnose}、\code{mediation}、\code{eiv}、\code{feedback}、\code{screen}、\code{lag}、\code{cv}、\code{backtest}、\code{calibration} \\
+\code{physics ...} & 守恒 O\textsubscript{x}（\code{ox}）、前体物 \code{regime}、\code{path}、\code{tracer}、\code{simex}、\code{calibrate-met}、\code{fuse-blh}、\code{features}、\code{rollout} \\
+\code{scm ...} & 合成控制（\code{run}、\code{select-donors}、\code{donut}、\code{honest-did}、\code{staggered}、\code{screen}、\code{prepare-panel}） \\
+\code{transport ...} & 轨迹 \code{cluster}、\code{footprint}、单站 \code{invert}、跨受体联合 \code{invert-multisite} \\
+\code{chronos ...} & 基础模型 \code{finetune}、\code{decompose}（ICN）、\code{impute}、\code{pdp}、\code{attention}、\code{embed-sites} \\
+\code{lab ...} & \code{inspect-run}、\code{autopilot}、\code{study}、\code{monitor}、\code{verify-capsule}、\code{benchmark}、\code{world-benchmark} \\
+\code{figure}, \code{report}, \code{info} & 出版级图件、由运行档案生成 HTML/Markdown 报告、版本与已装后端 \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2130,16 +2133,15 @@ claude mcp add normet -- normet-mcp          # Claude Code
 # Claude Desktop, claude_desktop_config.json:
 #   {"mcpServers": {"normet": {"command": "normet-mcp"}}}
 \end{lstlisting}
-服务器提供 27 个工具。助手可以列出示例、检查表格，启动 \code{do-all}、\code{decompose}、
-\code{scm}、\code{cv}、\code{impute}、\code{backtest} 和 \code{events} 任务，做守恒 Ox 与
-体制条件归一化、可分离世界模型的去气象化、ICN 分解和 Shapley 交互分解，生成合成基准或物理特征，反演多个受体的
-足迹，跟踪和取消任务，读取运行或结果，跑趋势分析，画图和写报告。每次拟合都是一条 \nm{}
+服务器默认暴露精简核心集（14 个工具），并支持完整 45 工具研究面板，覆盖统一 \code{do-all} 引擎、
+分解、诊断与审计、合成控制、守恒 O\textsubscript{x} 与前体物体制归一化、Chronos ICN/插补/回测、
+轨迹足迹反演、合成基准、图件、报告以及 L4/L5 可审计研究与胶囊。每次拟合都是一条 \nm{}
 命令，跑在自己的
 进程和文件夹（\code{\$NORMET\_MCP\_HOME}，默认 \code{\textasciitilde/.normet/mcp}）里，所以
 它的命令行就是它的记录，离了助手也能再跑。助手拿到的是 \nm{} 对表格或结果的解读，不是数据；
 它只读 \code{\$NORMET\_MCP\_ROOTS}（默认是你的主文件夹）下的文件。服务器要求助手提议目标、
 预测变量和供体池时讲出理由，等你确认，并且只引用工具返回的数字。有一处默认值与 \nm{} 其余
-界面不同：服务器的 deweather 工具默认跑 ICN 方法，而命令行和窗口默认跑普通去气象化路径；
+界面不同：服务器的 \code{start\_deweather} 快捷工具默认跑 \code{--chronos-mode icn}，而命令行和窗口默认跑 \code{deweather}；
 任务的命令记录里写明了实际跑的是哪个。
 
 % ============================ APPENDICES ======================================

@@ -259,8 +259,10 @@ struct RunSettingsTests {
         #expect(model.normaliseFitsItsOwnModel)
         #expect(model.normalisePredictors == ["temp", "ws", "weekday", "hour"])
         var request = try #require(model.normaliseRequest())
-        #expect(request.command.prefix(2) == ["do-all", "/tmp/table.csv"])
-        #expect(request.command.contains("--cross-fit"))
+        #expect(request.command.prefix(4) == ["do-all", "/tmp/table.csv", "--engine", "crossfit"])
+        #expect(request.command.contains("--tree-backend"))
+        #expect(!request.command.contains("--backend"))
+        #expect(!request.command.contains("--cross-fit"))
         #expect(!request.command.contains("--normalise-method"))
         // Five folds is the engine's own default and stays implicit.
         #expect(!request.command.contains("--cv-folds"))
@@ -281,9 +283,11 @@ struct RunSettingsTests {
         // The slow calendar belongs to its baseline.
         #expect(model.normalisePredictors == ["temp", "ws", "weekday", "hour"])
         let request = try #require(model.normaliseRequest())
-        #expect(request.command.prefix(2) == ["do-all", "/tmp/table.csv"])
+        #expect(request.command.prefix(4) == ["do-all", "/tmp/table.csv", "--engine", "dml"])
+        #expect(request.command.contains("--tree-backend"))
+        #expect(!request.command.contains("--backend"))
         #expect(request.command.contains("--model-config"))
-        let engine = try #require(request.command.firstIndex(of: "--normalise-method"))
+        let engine = try #require(request.command.firstIndex(of: "--engine"))
         #expect(request.command[engine + 1] == "dml")
         #expect(request.record.modelRun == nil)
 
@@ -337,10 +341,10 @@ struct RunSettingsTests {
         #expect(model.trained == nil && model.canNormalise)
 
         var request = try #require(model.normaliseRequest())
-        #expect(request.command.prefix(2) == ["deweather", "/tmp/table.csv"])
-        let met = try #require(request.command.firstIndex(of: "--met-vars"))
+        #expect(request.command.prefix(4) == ["do-all", "/tmp/table.csv", "--engine", "chronos"])
+        let met = try #require(request.command.firstIndex(of: "--covariates"))
         #expect(request.command[met + 1] == "temp,ws")
-        let method = try #require(request.command.firstIndex(of: "--method"))
+        let method = try #require(request.command.firstIndex(of: "--chronos-mode"))
         #expect(request.command[method + 1] == "deweather")
         #expect(request.command.contains("--n-samples") && request.command.contains("8"))
         #expect(!request.command.contains("--model-path"))
@@ -399,7 +403,7 @@ struct RunSettingsTests {
         #expect(model.canFinetune)
 
         let command = try #require(model.finetuneRequest())
-        #expect(command.prefix(2) == ["finetune", "/tmp/table.csv"])
+        #expect(command.prefix(3) == ["chronos", "finetune", "/tmp/table.csv"])
         let target = try #require(command.firstIndex(of: "--target"))
         #expect(command[target + 1] == "NO2")
         let met = try #require(command.firstIndex(of: "--met-vars"))
@@ -419,7 +423,7 @@ struct RunSettingsTests {
         #expect(model.canImpute)
 
         let command = try #require(model.imputeRequest())
-        #expect(command.prefix(2) == ["impute", "/tmp/table.csv"])
+        #expect(command.prefix(3) == ["chronos", "impute", "/tmp/table.csv"])
         let target = try #require(command.firstIndex(of: "--target"))
         #expect(command[target + 1] == "NO2")
         #expect(command.contains("--direction") && command.contains("bidirectional"))
@@ -447,7 +451,7 @@ struct RunSettingsTests {
         #expect(model.canBacktest)
 
         let command = try #require(model.backtestRequest())
-        #expect(command.prefix(2) == ["backtest", "/tmp/table.csv"])
+        #expect(command.prefix(3) == ["audit", "backtest", "/tmp/table.csv"])
         let target = try #require(command.firstIndex(of: "--target"))
         #expect(command[target + 1] == "NO2")
         let met = try #require(command.firstIndex(of: "--met-vars"))
@@ -481,7 +485,7 @@ struct RunSettingsTests {
         #expect(model.canCluster)
 
         let command = try #require(model.clusterRequest())
-        #expect(command.prefix(2) == ["cluster-trajectories", "--tdumps"])
+        #expect(command.prefix(3) == ["transport", "cluster", "--tdumps"])
         let tdumps = try #require(command.firstIndex(of: "--tdumps"))
         #expect(command[tdumps + 1] == "/data/tdump_*")
         #expect(command.contains("--metric") && command.contains("angle"))
@@ -552,7 +556,7 @@ struct RunSettingsTests {
         model.footprintSpecs = "MY1=/f/MY1.nc\nBJ=/f/BJ.nc"
         model.transportSeries = "/tmp/series.csv"
         let plain = try #require(model.invertRequest())
-        #expect(plain.prefix(3) == ["invert-footprints", "--footprint", "MY1=/f/MY1.nc"])
+        #expect(plain.prefix(4) == ["transport", "invert-multisite", "--footprint", "MY1=/f/MY1.nc"])
         #expect(plain.contains("BJ=/f/BJ.nc"))
         #expect(!plain.contains("--date-col") && !plain.contains("--region-cols"))
         #expect(!plain.contains("--spatial-alpha") && !plain.contains("--n-bootstrap"))
@@ -684,7 +688,7 @@ struct RunSettingsTests {
         model.screenIQRRule = 3
         model.screenGroup = "ID"
         let screen = try #require(model.screenRequest())
-        #expect(screen.prefix(4) == ["screen-aq", "/tmp/table.csv", "--target", "NO2"])
+        #expect(screen.prefix(5) == ["audit", "screen", "/tmp/table.csv", "--target", "NO2"])
         let negative = try #require(screen.firstIndex(of: "--negative-action"))
         #expect(screen[negative + 1] == "clip")
         let maximum = try #require(screen.firstIndex(of: "--max-value"))
@@ -711,7 +715,7 @@ struct RunSettingsTests {
         model.lagMaxLag = 24
         model.lagPrewhiten = false
         let lag = try #require(model.lagRequest())
-        #expect(lag.prefix(4) == ["lag", "/tmp/table.csv", "--target", "NO2"])
+        #expect(lag.prefix(5) == ["audit", "lag", "/tmp/table.csv", "--target", "NO2"])
         let driver = try #require(lag.firstIndex(of: "--driver"))
         #expect(lag[driver + 1] == "temp")
         #expect(lag.contains("--max-lag") && lag.contains("24"))
@@ -747,12 +751,12 @@ struct RunSettingsTests {
         #expect(!plain.contains("--date-col"))
 
         // A config is appended only where the CLI reads one.
-        let events = ["events", "/tmp/result.csv", "--out", "events"]
+        let events = ["analyse", "events", "/tmp/result.csv", "--out", "events"]
         model.configPath = " /tmp/run.yaml "
         let withConfig = model.optionsForRun(events)
         #expect(withConfig.suffix(2) == ["--config", "/tmp/run.yaml"])
         #expect(Array(withConfig.dropLast(2)) == events)
-        let screen = model.optionsForRun(["screen-aq", "/tmp/table.csv"])
+        let screen = model.optionsForRun(["audit", "screen", "/tmp/table.csv"])
         #expect(!screen.contains("--config"))
         model.configPath = ""
         #expect(model.optionsForRun(events) == events)
@@ -766,7 +770,7 @@ struct RunSettingsTests {
         #expect(!model.decompositionDraws)
 
         var command = try #require(model.decomposeRequest())
-        #expect(command.first == "icn-decompose")
+        #expect(command.prefix(2) == ["chronos", "decompose"])
         #expect(command.contains("--target") && command.contains("NO2"))
         let met = try #require(command.firstIndex(of: "--met-vars"))
         #expect(command[met + 1] == "temp,ws")
@@ -801,16 +805,16 @@ struct RunSettingsTests {
 
         var request = try #require(model.normaliseRequest())
         #expect(!request.command.contains("--n-samples"))
-        #expect(!request.command.contains("--method"))
+        #expect(!request.command.contains("--integration"))
         var step = model.methodsInfo()["ran"]?["normalise"]
         #expect(step?["method"] == nil && step?["n_samples"] == nil)
 
         model.normaliseEngine = "mc"
         request = try #require(model.normaliseRequest())
-        let method = try #require(request.command.firstIndex(of: "--method"))
+        let method = try #require(request.command.firstIndex(of: "--integration"))
         #expect(
             Array(request.command[method..<(method + 4)])
-                == ["--method", "mc", "--n-samples", "40"])
+                == ["--integration", "mc", "--n-samples", "40"])
         #expect(request.record.engine == "mc" && request.record.modelRun == "/tmp/model.joblib")
         step = model.methodsInfo()["ran"]?["normalise"]
         #expect(step?["method"]?.stringValue == "mc")
@@ -830,7 +834,7 @@ struct RunSettingsTests {
         model.normaliseStrata = 96
         model.normaliseAnchors = 0
         let request = try #require(model.normaliseRequest())
-        let method = try #require(request.command.firstIndex(of: "--method"))
+        let method = try #require(request.command.firstIndex(of: "--integration"))
         #expect(request.command[method + 1] == "fast")
         let strata = try #require(request.command.firstIndex(of: "--n-strata"))
         #expect(request.command[strata + 1] == "96")
@@ -846,7 +850,7 @@ struct RunSettingsTests {
         model.normaliseIntegration = "exact"
         #expect(model.effectiveIntegration == "auto")
         let plain = try #require(model.normaliseRequest())
-        #expect(!plain.command.contains("--method"))
+        #expect(!plain.command.contains("--integration"))
     }
 
     @Test func the_world_model_takes_no_calendar_hyperparameters_or_selection() throws {
@@ -990,7 +994,7 @@ struct RunSettingsTests {
         // Qt window passes them, and take their values from the table itself.
         #expect(model.normalisePredictors == ["temp", "ws"])
         let request = try #require(model.normaliseRequest())
-        #expect(request.command.prefix(2) == ["normalise-ox", "/tmp/table.csv"])
+        #expect(request.command.prefix(3) == ["physics", "ox", "/tmp/table.csv"])
         let no = try #require(request.command.firstIndex(of: "--no-col"))
         #expect(request.command[no + 1] == "none")
         let unit = try #require(request.command.firstIndex(of: "--unit"))
@@ -1022,7 +1026,7 @@ struct RunSettingsTests {
         #expect(model.orderedPrecursors == ["NO", "CO"])
         #expect(model.canNormalise)
         let request = try #require(model.normaliseRequest())
-        #expect(request.command.prefix(2) == ["normalise-regime", "/tmp/table.csv"])
+        #expect(request.command.prefix(3) == ["physics", "regime", "/tmp/table.csv"])
         let target = try #require(request.command.firstIndex(of: "--target"))
         #expect(request.command[target + 1] == "NO2")
         let precursors = try #require(request.command.firstIndex(of: "--precursors"))
@@ -1115,8 +1119,8 @@ struct RunSettingsTests {
         model.cutoff = "2020-01-01"
         var command = try #require(model.scmRequest())
         #expect(
-            command.prefix(6)
-                == ["scm", "/data/panel.csv", "--treated", "BJ", "--cutoff", "2020-01-01"])
+            command.prefix(7)
+                == ["scm", "run", "/data/panel.csv", "--treated", "BJ", "--cutoff", "2020-01-01"])
         let backend = try #require(command.firstIndex(of: "--backend"))
         #expect(command[backend + 1] == "ascm")
         #expect(!command.contains("--donors"))
@@ -1184,7 +1188,7 @@ struct RunSettingsTests {
         #expect(model.benchmarkRequest(evaluate: true) == nil)
         var command = try #require(model.benchmarkRequest())
         #expect(
-            command.prefix(5) == ["benchmark", "--family", "F1_additive", "--n-days", "180"])
+            command.prefix(6) == ["lab", "benchmark", "--family", "F1_additive", "--n-days", "180"])
         #expect(!command.contains("--interaction-lambda"))
 
         model.benchFamily = "F6_interaction_dial"
@@ -2117,7 +2121,7 @@ struct RunSettingsTests {
         model.normalisedPath = "/runs/normalised.csv"
         model.eventsMethod = "iqr"
         var command = try #require(model.eventsRequest())
-        #expect(command.prefix(2) == ["events", "/runs/normalised.csv"])
+        #expect(command.prefix(3) == ["analyse", "events", "/runs/normalised.csv"])
         #expect(command.contains("--k") && !command.contains("--adaptive"))
 
         model.eventsMethod = "chronos"
@@ -2809,7 +2813,7 @@ struct RunSettingsTests {
         // 1. Path-conditional P(M_disp | M_dual) with Estimand C decoupling
         model.normaliseEngine = "path"
         let pathReq = try #require(model.normaliseRequest())
-        #expect(pathReq.command.first == "normalise-path")
+        #expect(pathReq.command.prefix(2) == ["physics", "path"])
         #expect(pathReq.command.contains("--dispersion-vars"))
         #expect(pathReq.command.contains("--thermal-vars"))
         #expect(pathReq.command.contains("--conditional-k"))
@@ -2820,21 +2824,27 @@ struct RunSettingsTests {
         // 2. Conservative tracer ratio
         model.normaliseEngine = "tracer"
         let tracerReq = try #require(model.normaliseRequest())
-        #expect(tracerReq.command.first == "normalise-tracer")
+        #expect(tracerReq.command.prefix(2) == ["physics", "tracer"])
         #expect(tracerReq.command.contains("--tracer"))
 
         // 3. Model-agnostic SIMEX EIV debiasing with AR(1) autocorrelation
         model.normaliseEngine = "simex"
         let simexReq = try #require(model.normaliseRequest())
-        #expect(simexReq.command.first == "simex-deweather")
+        #expect(simexReq.command.prefix(2) == ["physics", "simex"])
         #expect(simexReq.command.contains("--noise-sd"))
         #expect(simexReq.command.contains("rational"))
         #expect(simexReq.command.contains("--error-autocorr"))
         #expect(simexReq.command.contains("0.70"))
 
         // 3b. World model with explicit background subtraction
+        model.worldModelUnpaired = true
+        model.worldModelMethod = "exact"
         let wmCmd = try #require(model.worldModelCommand())
-        #expect(wmCmd.first == "world-model")
+        #expect(wmCmd.prefix(4) == ["do-all", model.tablePath ?? "", "--engine", "world_model"])
+        #expect(wmCmd.contains("--covariates") && !wmCmd.contains("--met"))
+        #expect(wmCmd.contains("--wm-backend") && !wmCmd.contains("--model-backend"))
+        #expect(wmCmd.contains("--integration") && wmCmd.contains("exact"))
+        #expect(wmCmd.contains("--no-paired") && !wmCmd.contains("--unpaired"))
         #expect(wmCmd.contains("--background"))
         #expect(wmCmd.contains("auto"))
 

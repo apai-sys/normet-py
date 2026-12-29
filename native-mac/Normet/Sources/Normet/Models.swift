@@ -173,6 +173,7 @@ struct FitSettings: Sendable, Equatable {
     }
     private var coresOptions: [String] { (!isWorldModel && split.cores > 0) ? ["--n-cores", String(split.cores)] : [] }
     var options: [String] { ["--backend", backend, "--split-method", split.method, "--train-fraction", String(split.trainFraction), "--seed", String(split.seed)] + coresOptions + modelConfigOptions }
+    var doAllTreeOptions: [String] { ["--tree-backend", backend, "--split-method", split.method, "--train-fraction", String(split.trainFraction), "--seed", String(split.seed)] + coresOptions + modelConfigOptions }
     var cvOptions: [String] { ["--backend", backend] + modelConfigOptions + ["--seed", String(split.seed)] + coresOptions }
     var modelConfigOptions: [String] {
         let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]

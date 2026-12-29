@@ -753,7 +753,8 @@ an event from the second. The design axes:
 pool, gap 0, block 336 hours, stride 168, bidirectional, trimmed aggregation,
 \code{lead\_tau} 0, five resamples, context 2048. The CLI and the window build it from
 the loaded checkpoint: the context is the estimator's (2048 by default), \code{normet
-deweather --prediction-length} replaces the block and sets the stride to half of it, and
+do-all --engine chronos --prediction-length} replaces the block and sets the stride to
+half of it, and
 the window always takes the horizon from the checkpoint. The design hash is written
 into the result's diagnostics, so a run can prove which design produced it.
 
@@ -772,7 +773,8 @@ schema) is arithmetic on the draws. \code{ICNDrawBank} stores the raw draws of b
 orientations and re-derives the estimate on a CPU. \code{save()} writes a
 gzip-compressed JSON file, \code{load()} restores it, and \code{aggregate()} returns a
 new result under any aggregation settings --- so a design sweep costs one GPU run.
-\code{normet deweather --save-bank} and \code{--bank} expose this on the command
+\code{normet do-all --engine chronos --chronos-mode icn --save-bank} and \code{--bank}
+expose this on the command
 line, the window's Save\dots/Load\dots\ buttons in the Normalise panel, and the MCP
 tools mirror it. \code{decompose\_uncertainty()} splits the result's variance into the
 spread across anchors and the spread across resamples within anchors.
@@ -2681,61 +2683,65 @@ notebooks in the repository's \code{notebooks/} folder reproduce the paper's cas
 studies.
 
 \section{Command line}\label{sec:cli}
-With the \code{cli} extra, \code{normet} runs the pipelines on a CSV or Parquet file:
+With the \code{cli} extra, \code{normet} exposes 13 top-level entries: one unified
+normalisation entrypoint (\code{normet do-all} over three orthogonal axes:
+\code{--engine}, \code{--integration}, and \code{--climate}), two-step model reuse
+(\code{train}, \code{normalise}), seven domain subcommand groups (\code{analyse},
+\code{audit}, \code{physics}, \code{scm}, \code{transport}, \code{chronos}, \code{lab}),
+and three utilities (\code{figure}, \code{report}, \code{info}):
 \begin{lstlisting}[language=bash]
 normet do-all my1.csv --target NO2 \
     --covariates ws,wd,temp,RH,atmos_pres,blh,tcc,tp,ssrd,date_unix,day_julian,weekday,hour \
     --resample-vars ws,wd,temp,RH,atmos_pres,blh,tcc,tp,ssrd \
     --n-samples 300 --out normalised.csv --run-path my1_run
-normet do-all my1.csv --target NO2 --normalise-method dml --control-variates \
+normet do-all my1.csv --target NO2 --engine dml --control-variates \
     --block-mode markov --block-hours 6 --covariates ... --out dw_dml.csv
+normet do-all site.csv --target NO2,O3 --engine world_model \
+    --covariates t2m,blh,ws --out wm.csv
+normet do-all site.csv --target PM2.5 --engine chronos \
+    --covariates t2m,blh,u10,v10 --out dw.csv
+normet do-all site.csv --target PM2.5 --engine chronos --chronos-mode icn \
+    --covariates t2m,blh,u10,v10 --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
 normet report my1_run.joblib --out my1_report.html
-normet decompose my1.csv --target NO2 --covariates ... --method emission --out emi.csv
-normet scm ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --date-col date \
-    --unit-col code --outcome-col NO2_dw --backend scm --out scm.csv
-normet scm ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --backend deweathered \
-    --covariates ws,wd,temp,blh --deweather-method dml --out scm_dw.csv
-normet cv my1.csv --target NO2 --covariates ... --n-splits 5 --out cv.csv
-normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --out dw.csv
-normet deweather site.csv --target PM2.5 --met-vars t2m,blh,u10,v10 --method icn \
-    --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
-normet normalise-ox site.csv --o3-col O3 --no2-col NO2 --no-col NO \
-    --covariates t2m,blh,ws --out ox.csv
-normet normalise-regime site.csv --target O3 --precursors NOx,CO \
-    --covariates t2m,blh,ws --out o3_regime.csv
-normet icn-decompose site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
-    --out icn_met.csv
-normet shapley-interactions site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
+normet analyse decompose my1.csv --target NO2 --covariates ... --method emission --out emi.csv
+normet analyse shapley site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
     --out interactions.csv
-normet benchmark --family F3_titration --n-days 180 --out bench
-normet met-features my1.csv --include-memory --out my1_feat.csv
-normet invert-footprints --footprint A=fp_a.csv --footprint B=fp_b.csv \
+normet scm run ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --date-col date \
+    --unit-col code --outcome-col NO2_dw --backend scm --out scm.csv
+normet scm run ulez_panel.csv --treated MY1 --cutoff 2019-04-01 --backend deweathered \
+    --covariates ws,wd,temp,blh --deweather-method dml --out scm_dw.csv
+normet audit cv my1.csv --target NO2 --covariates ... --n-splits 5 --out cv.csv
+normet physics ox site.csv --o3-col O3 --no2-col NO2 --no-col NO \
+    --covariates t2m,blh,ws --out ox.csv
+normet physics regime site.csv --target O3 --precursors NOx,CO \
+    --covariates t2m,blh,ws --out o3_regime.csv
+normet physics features my1.csv --include-memory --out my1_feat.csv
+normet chronos decompose site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \
+    --out icn_met.csv
+normet lab benchmark --family F3_titration --n-days 180 --out bench
+normet transport invert-multisite --footprint A=fp_a.csv --footprint B=fp_b.csv \
     --series wide.csv --out inv/
 normet info                     # version and the backends installed
 \end{lstlisting}
-Every command takes \code{--config file.yaml}, whose keys are the options' names; an
-option on the command line overrides the file. \code{--run-path} also saves a
+Every pipeline command takes \code{--config file.yaml}, whose keys are the options'
+names; an option on the command line overrides the file. \code{--run-path} also saves a
 \code{NormetRun} archive (\code{.joblib} with a \code{.meta.json} sidecar) that
-\code{normet report} turns into HTML or Markdown. The 22 subcommands:
+\code{normet report} turns into HTML or Markdown. The 13 top-level entries:
 \begin{center}\small
 \begin{tabular}{@{}p{3.5cm}p{11.4cm}@{}}
 \toprule
 Command & Does \\
 \midrule
-\code{do-all} & prepare, train and normalise; \code{--normalise-method dml}, \code{--control-variates}, \code{--block-mode markov} \\
-\code{deweather} & zero-shot Chronos de-weathering; \code{--method icn}, \code{--surprise-tau}, \code{--save-bank}/\code{--bank} \\
-\code{normalise-ox}, \code{normalise-regime} & conserved O\textsubscript{x} and precursor-regime de-weathering \\
-\code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & emission/met, in-context group Shapley, and second-order interaction decompositions \\
-\code{scm} & synthetic control; backends \code{ascm}, \code{sdid}, \code{did}, \code{mcnnm}, \code{robust}, \code{deweathered}, \code{transport}, \code{chronos} \\
-\code{cv} & walk-forward cross-validation \\
-\code{impute}, \code{backtest}, \code{events} & Chronos gap imputation, probabilistic backtesting, event detection \\
-\code{benchmark} & generate an F1--F6 record and score a normalised series against it \\
-\code{met-features} & derive the meteorological physics features \\
-\code{trend}, \code{rolling} & trend test with an honest interval; rolling-window normalisation \\
-\code{pdp}, \code{uncertainty} & partial dependence and the weather/model-form spread, from a run archive \\
-\code{world-model} & fit the separable latent world model and de-weather its species \\
-\code{invert-footprints} & joint multi-receptor footprint inversion \\
-\code{report}, \code{info} & HTML/Markdown from a run archive; version and installed backends \\
+\code{do-all} & unified meteorological normalisation over \code{--engine} (\code{tree}, \code{crossfit}, \code{dml}, \code{world\_model}, \code{chronos}, \code{shock\_ssm}, \code{iv}), \code{--integration} (\code{auto}, \code{exact}, \code{fast}, \code{mc}) and \code{--climate} (\code{record}, \code{static}, \code{shifting}, \code{dual\_penalty}) \\
+\code{train}, \code{normalise} & two-step model archive fitting (\code{--backend lightgbm|flaml|world\_model}) and normalisation reuse (\code{--integration}, \code{--resample-data}, \code{--auto}) \\
+\code{analyse ...} & \code{decompose}, \code{shapley}, \code{trend}, \code{trend-breaks}, \code{rolling}, \code{events}, \code{tails}, \code{pdp}, \code{uncertainty} \\
+\code{audit ...} & \code{diagnose}, \code{mediation}, \code{eiv}, \code{feedback}, \code{screen}, \code{lag}, \code{cv}, \code{backtest}, \code{calibration} \\
+\code{physics ...} & conserved O\textsubscript{x} (\code{ox}), precursor \code{regime}, \code{path}, \code{tracer}, \code{simex}, \code{calibrate-met}, \code{fuse-blh}, \code{features}, \code{rollout} \\
+\code{scm ...} & synthetic control (\code{run}, \code{select-donors}, \code{donut}, \code{honest-did}, \code{staggered}, \code{screen}, \code{prepare-panel}) \\
+\code{transport ...} & trajectory \code{cluster}, \code{footprint}, single-site \code{invert}, multi-receptor \code{invert-multisite} \\
+\code{chronos ...} & foundation-model \code{finetune}, \code{decompose} (ICN), \code{impute}, \code{pdp}, \code{attention}, \code{embed-sites} \\
+\code{lab ...} & \code{inspect-run}, \code{autopilot}, \code{study}, \code{monitor}, \code{verify-capsule}, \code{benchmark}, \code{world-benchmark} \\
+\code{figure}, \code{report}, \code{info} & journal-sized figures, HTML/Markdown reports from a run archive, version and installed backends \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2748,23 +2754,22 @@ claude mcp add normet -- normet-mcp          # Claude Code
 # Claude Desktop, claude_desktop_config.json:
 #   {"mcpServers": {"normet": {"command": "normet-mcp"}}}
 \end{lstlisting}
-The server exposes 27 tools. The assistant can list the examples, inspect a table,
-start \code{do-all}, \code{decompose}, \code{scm}, \code{cv}, \code{impute},
-\code{backtest} and \code{events} jobs, the conserved Ox and regime-conditioned
-normalisations, the separable world model's de-weathering, the ICN decomposition
-and the Shapley-interaction decomposition,
-generate a synthetic benchmark or the physics features, invert several receptors'
-footprints, follow and cancel jobs, read a run or a result, run the trend analyses,
-draw a figure and write a report. Each fit is a \nm{} command run in its own
+The server exposes a focused core profile (14 tools by default) and the full 45-tool
+research surface covering unified \code{do-all} engines, decomposition, diagnostics and
+audits, synthetic control, conserved O\textsubscript{x} and regime-conditioned
+normalisations, Chronos ICN/imputation/backtesting, trajectory footprint inversion,
+synthetic benchmarks, figures, reports, and audited L4/L5 studies and capsules. Each fit
+is a \nm{} command run in its own
 process and folder (\code{\$NORMET\_MCP\_HOME}, \code{\textasciitilde/.normet/mcp} by
 default), so its command line is its record and runs again without the assistant. The
 assistant is given \nm{}'s readings of a table or result, not the data; files are read
 only under \code{\$NORMET\_MCP\_ROOTS} (your home folder by default). The server asks the
 assistant to propose the target, predictors and donor pool with its reasons, to let you
 confirm them, and to quote only the numbers the tools return. One default differs from
-the rest of \nm{}: the server's deweather tool runs the ICN method unless told
-otherwise, while the command line and the window default to the plain de-weathering
-path; the job's recorded command line says which ran.
+the rest of \nm{}: the server's \code{start\_deweather} shortcut defaults to
+\code{--chronos-mode icn} unless told
+otherwise, while the command line and the window default to \code{deweather};
+the job's recorded command line says which ran.
 
 % ============================ APPENDICES ======================================
 \appendix
