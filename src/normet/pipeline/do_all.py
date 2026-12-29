@@ -778,7 +778,9 @@ def do_all(
     The optional schema, climate_spec and engine_spec declare predictor roles,
     reference weather and engine settings independently. Supplied legacy
     settings must agree. Unsupported combinations raise ConfigError before
-    inference.
+    inference. With shifting or dual climate references, only eligible
+    chronological holdout rows are returned. The level refers to the
+    shifting pool and dual trend summaries are in the frame attributes.
     """
     if target is None and config is None:
         raise ValueError("`target` must be provided either directly or via config.")
@@ -844,6 +846,11 @@ def do_all(
         return cf_res.normalised, cf_res, df_prep_cf
 
     df_prep, model = _fit_single(df, _cfg)
+    if climate_spec is not None and climate_spec.shifting_window_years is not None:
+        out = _spec_bridge.moving_frame(
+            engine, df_prep, model, _cfg, climate_spec, paired=_paired_option(_cfg)
+        )
+        return out, model, df_prep
     out = _normalise_single(df_prep, model, _cfg)
     log.info("do_all finished: %d timestamps", len(out))
     return out, model, df_prep

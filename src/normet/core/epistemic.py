@@ -119,6 +119,10 @@ class DiagnosticSignals:
     feedback_first_stage_r2_oof: float | None = None
     feedback_share: float | None = None
     feedback_corrected: bool | None = None
+    # PR-07
+    climate_offset_ratio: float | None = None
+    climate_penalty_dominant: bool | None = None
+    tail_mean_divergence: bool | None = None
 
     def __post_init__(self) -> None:
         for name, annotation in _SIGNAL_TYPES.items():
@@ -230,6 +234,9 @@ def extract_diagnostic_signals(
     stats: Any = None,
     # PR-06
     feedback: Any = None,
+    # PR-07
+    climate_penalty: Any = None,
+    distributional_tails: Any = None,
     **profile: Any,
 ) -> DiagnosticSignals:
     """Collect named evidence. Never interpret training metrics as test scores."""
@@ -241,6 +248,11 @@ def extract_diagnostic_signals(
         eiv, diagnostics = diagnostics, None
     elif hasattr(diagnostics, "over_adjustment_risk"):
         mediation, diagnostics = diagnostics, None
+    # PR-07. Climate pipeline frames carry structured evidence in attrs.
+    elif isinstance(diagnostics, pd.DataFrame) and (
+        "reference_climate" in diagnostics.attrs or "distributional_tails" in diagnostics.attrs
+    ):
+        diagnostics = diagnostics.attrs
     elif isinstance(diagnostics, pd.DataFrame):
         scm_result, diagnostics = diagnostics, None
     elif isinstance(diagnostics, Mapping):
@@ -367,6 +379,25 @@ def extract_diagnostic_signals(
             feedback_share=fb.get("feedback_share"),
             feedback_corrected=fb.get("point_identified"),
         )
+
+    # PR-07. Read result fields without importing the analysis domain.
+    def evidence(source: Any, key: str) -> Mapping[str, Any]:
+        if source is None:
+            source = diag.get(key, diag)
+            run_frame = getattr(run, "result", None)
+            if isinstance(run_frame, pd.DataFrame) and key not in diag:
+                source = run_frame.attrs.get(key, source)
+        if isinstance(source, pd.DataFrame):
+            source = source.attrs.get(key)
+        return _mapping(source)
+
+    climate = evidence(climate_penalty, "climate_penalty")
+    tails = evidence(distributional_tails, "distributional_tails")
+    data.update(
+        climate_offset_ratio=climate.get("climate_offset_ratio"),
+        climate_penalty_dominant=climate.get("climate_penalty_dominant"),
+        tail_mean_divergence=tails.get("tail_mean_divergence"),
+    )
     return DiagnosticSignals(**{**data, **profile})
 
 
@@ -569,6 +600,28 @@ def evaluate_epistemic_audit(
             "Record too short for reliable debiasing.",
             "span_days",
             45,
+        )
+    # PR-07
+    if s.climate_penalty_dominant or (
+        s.climate_offset_ratio is not None and s.climate_offset_ratio >= 1
+    ):
+        add(
+            "W_CLIMATE_PENALTY_DOMINANT",
+            "climate",
+            "The positive climate penalty matches or exceeds the static trend magnitude.",
+            "climate_offset_ratio"
+            if s.climate_offset_ratio is not None
+            else "climate_penalty_dominant",
+            1.0 if s.climate_offset_ratio is not None else None,
+            "Report both reference climates and the uncertainty of their difference.",
+        )
+    if s.tail_mean_divergence:
+        add(
+            "W_TAIL_MEAN_DIVERGENCE",
+            "extremes",
+            "The mean and P98 move in opposite directions.",
+            "tail_mean_divergence",
+            remedy="Report tail quantiles and exceedance days alongside the mean.",
         )
     evidence: tuple[float | None, ...] = (
         r2,

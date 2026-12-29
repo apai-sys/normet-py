@@ -14,6 +14,8 @@ from ..analysis._resampling import (
     _parse_stratify_by,
     _split_across_pools,
 )
+from ..analysis.climate_extremes import _climate_frame, _penalty_summary
+from ..core.engine import CounterfactualEngine, EngineFit
 from ..core.exceptions import ConfigError, DataError
 from ..core.met_coords import _is_time_feature
 from ..core.specs import (
@@ -143,7 +145,7 @@ def _same(key: str, old: Any, new: Any) -> bool:
 def _reference_pool(
     df: pd.DataFrame, cfg: SingleConfig, spec: ReferenceClimateSpec
 ) -> pd.DataFrame | None:
-    if spec.mode not in ("record", "static_climatology"):
+    if spec.mode == "scenario_shift":
         raise ConfigError(f"do_all does not support climate mode {spec.mode!r}.")
     if spec.static_pool == "resample_df":
         if cfg.resample_df is None:
@@ -158,7 +160,8 @@ def _reference_pool(
         if not isinstance(pool, pd.DataFrame):
             raise ConfigError("static_pool must name a DataFrame.")
         return pool
-    if spec.static_window is None:
+    if spec.static_window is None or spec.shifting_window_years is not None:
+        # Dual windows are resolved once on the prepared, chronologically split frame.
         return None
     if cfg.cross_fit or cfg.normalise_method == "dml":
         raise ConfigError("static_window cannot be applied outside the training folds.")
@@ -226,6 +229,8 @@ def apply_specs(
         named = climate_spec.static_pool not in (None, "resample_df")
         if not named and set(cfg.resample_pools or ()) != set(climate_spec.pool_names):
             raise ConfigError("resample_pools must match the climate's pool_names.")
+        if climate_spec.shifting_window_years is not None:
+            cfg = _moving_config(df, cfg, climate_spec, {**overrides, **changes}, config)
         pool = _reference_pool(df, cfg, climate_spec)
         cfg = replace(cfg, resample_df=pool, resample_pools=None if named else cfg.resample_pools)
     _check_request(df, cfg, {**overrides, **changes}, climate_spec)
@@ -437,3 +442,132 @@ def _check_icn(
                 raise ConfigError(f"{key} conflicts with icn_design.{field}.")
             # The legacy resolver always lets an explicit design supply omitted settings.
             setattr(cfg, key, actual)
+
+
+def _moving_config(
+    df: pd.DataFrame,
+    cfg: SingleConfig,
+    spec: ReferenceClimateSpec,
+    explicit: Mapping[str, Any],
+    config: SingleConfig | None,
+) -> SingleConfig:
+    """Require a single frozen fit and prevent calibration on its testing suffix."""
+    if (
+        _canonical_backend(cfg.backend) not in ("flaml", "lightgbm")
+        or cfg.cross_fit
+        or cfg.normalise_method != "standard"
+    ):
+        raise ConfigError(
+            f"{spec.mode} requires a single fitted regression without cross_fit or DML."
+        )
+    if explicit.get("split_method") is None and config is None:
+        cfg = replace(cfg, split_method="ts")
+    if cfg.split_method != "ts" or not 0 < cfg.train_fraction < 1:
+        raise ConfigError(f"{spec.mode} requires split_method='ts' and 0 < train_fraction < 1.")
+    if cfg.method not in ("auto", "mc") or not cfg.aggregate:
+        raise ConfigError(f"{spec.mode} requires aggregate=True and method='mc' or 'auto'.")
+    blocked = (
+        "n_strata",
+        "n_anchors",
+        "block_hours",
+        "conditional_on",
+        "memory_save",
+        "control_variates",
+    )
+    if bad := [k for k in blocked if non_default_options(cfg, (k,)) or explicit.get(k) is not None]:
+        raise ConfigError(f"{spec.mode} does not support {', '.join(bad)}.")
+    if not cfg.log_transform and cfg.back_transform != "geometric":
+        raise ConfigError("Non-default back_transform requires log_transform.")
+    if cfg.back_transform == "smearing" and cfg.smearing_factor is None:
+        raise ConfigError("Provide a training-only smearing_factor for moving references.")
+    if cfg.smearing_factor is not None and (
+        not cfg.log_transform or cfg.back_transform != "smearing"
+    ):
+        raise ConfigError("smearing_factor requires log_transform and smearing back_transform.")
+    if cfg.variables_resample == []:
+        raise ConfigError(f"{spec.mode} requires weather variables.")
+    dates = process_date(df)["date"]
+    if dates.duplicated().any() or dates.isna().any():
+        raise ConfigError(f"{spec.mode} requires unique, valid dates.")
+    assert spec.shifting_window_years is not None
+    if dates.empty or dates.min() + pd.DateOffset(years=spec.shifting_window_years) > dates.max():
+        raise ConfigError(f"Insufficient history for {spec.mode}.")
+    if cfg.impute == "time_interp":
+        raise ConfigError("time_interp could use later weather in earlier climate pools.")
+    if (
+        cfg.impute == "median"
+        and df[[c for c in cfg.covariates or [] if c in df]].isna().any().any()
+    ):
+        raise ConfigError("Use impute='train_median' for incomplete climate predictors.")
+    if cfg.model_config is not None and not isinstance(cfg.model_config, Mapping):
+        raise ConfigError("model_config must be a mapping.")
+    settings = dict(cfg.model_config or {})
+    if settings.get("cv_strategy", "auto") == "auto":
+        settings["cv_strategy"] = "blocked"
+    return replace(cfg, model_config=settings, method="mc")
+
+
+def moving_frame(
+    engine: CounterfactualEngine,
+    prepared: pd.DataFrame,
+    model: object,
+    cfg: SingleConfig,
+    spec: ReferenceClimateSpec,
+    *,
+    paired: bool | str,
+) -> pd.DataFrame:
+    """Keep the legacy tuple and attach serialisable dual-reference diagnostics."""
+    assert cfg.n_samples is not None
+    fit = EngineFit(
+        prepared,
+        model,
+        tuple(cfg.target_cols),
+        {"covariates": cfg.covariates, "log_transform": cfg.log_transform},
+    )
+    pools = (
+        {spec.static_pool: cfg.resample_df}
+        if spec.static_pool and cfg.resample_df is not None
+        else None
+    )
+    options = {
+        k: getattr(cfg, k)
+        for k in (
+            "sampling",
+            "n_cores",
+            "verbose",
+            "back_transform",
+            "smearing_factor",
+            "paired_floor",
+            "return_quantiles",
+            "return_mc_se",
+            "cache",
+        )
+    }
+    strata = cfg.stratify_by
+    reference = replace(
+        spec,
+        stratify_by=strata if isinstance(strata, str) or strata is None else tuple(strata),
+        conditional_k=cfg.conditional_k,
+    )
+    out = _climate_frame(
+        engine,
+        fit,
+        reference,
+        variables_resample=cfg.variables_resample,
+        resample_pools=pools,
+        n_samples=cfg.n_samples,
+        seed=cfg.seed,
+        options=dict(options, paired=paired),
+    )
+    if spec.mode == "dual_climate_penalty":
+        summary = _penalty_summary(
+            out, n_boot=499, block_length=None, confidence_level=0.95, seed=cfg.seed
+        )
+        out.attrs["climate_penalty"] = {
+            **summary.metadata,
+            "climate_offset_ratio": summary.climate_offset_ratio,
+            "climate_penalty_dominant": summary.climate_penalty_dominant,
+            "trends": summary.trends.to_dict("index"),
+            "bands": summary.bands.rename(index=str).to_dict("index"),
+        }
+    return out

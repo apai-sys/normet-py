@@ -7,6 +7,14 @@ from .chemistry import (
     normalise_regime_conditioned,
     ox_conservation_error,
 )
+
+# PR-07
+from .climate_extremes import (
+    ClimatePenaltyResult,
+    DistributionalTailResult,
+    decompose_climate_penalty,
+    normalise_distributional_tails,
+)
 from .decomposition import (
     MET_PHYSICAL_GROUPS,
     DecomposeConfig,
@@ -211,4 +219,9 @@ __all__ = [
     "audit_aerosol_feedback",
     "normalise_exogenous_iv",
     "partial_identification_bounds",
+    # PR-07
+    "ClimatePenaltyResult",
+    "DistributionalTailResult",
+    "decompose_climate_penalty",
+    "normalise_distributional_tails",
 ]
