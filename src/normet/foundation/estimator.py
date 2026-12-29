@@ -2633,6 +2633,3 @@ class ChronosEstimator:
             pollution_bins=pollution_bins,
             track_resources=track_resources,
         )
-
-
-Chronos2Estimator = ChronosEstimator

@@ -25,7 +25,6 @@ from normet.foundation import (
     CHRONOS_BACKEND_ALIASES,
     DEFAULT_MODEL,
     FINETUNE_MODEL,
-    Chronos2Estimator,
     ChronosEstimator,
     CounterfactualResult,
     InsufficientContextError,
@@ -118,7 +117,6 @@ def test_default_model_is_chronos_three_small():
     """The default moved to Chronos-3-small; its measured paired NRMSE beat Chronos-2."""
     assert DEFAULT_MODEL == "amazon/chronos-3-small"
     assert ChronosEstimator().model_name == DEFAULT_MODEL
-    assert Chronos2Estimator is ChronosEstimator, "the old name must keep working"
 
 
 def test_backend_aliases_resolve_to_the_generic_name():

@@ -239,7 +239,6 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
     ".foundation": (
         "AdaptiveConformalCalibrator",
         "CalibratedEstimator",
-        "Chronos2Estimator",
         "ChronosEmbedder",
         "ChronosICLPipeline",
         "ChronosMultivariateICLPipeline",

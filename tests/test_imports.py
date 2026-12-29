@@ -151,7 +151,6 @@ def test_top_level_symbols_present():
     assert 50 <= len(primary) <= 95, f"Expected curated __all__ (50..95), got {len(primary)}"
     second_tier = {
         "normalise_auto",
-        "Chronos2Estimator",
         "ARL_GDAS1_BASE_URL",
         "TRAJ_QC_SUFFIXES",
         "is_trajectory_qc_column",
@@ -161,6 +160,8 @@ def test_top_level_symbols_present():
         "fuse_latent_blh",
     }
     assert not (primary & second_tier), f"Second-tier symbols in __all__: {primary & second_tier}"
+    assert not hasattr(nm, "Chronos2Estimator")
+    assert not hasattr(nm.foundation, "Chronos2Estimator")
 
 
 def test_all_is_actually_importable():
