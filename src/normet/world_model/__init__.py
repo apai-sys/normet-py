@@ -17,6 +17,7 @@ from .multisite import (
     regional_contribution_from_inversion,
 )
 from .plotting import plot_rollout, plot_separability_landscape
+from .shock_ssm import ShockSSMConfig, ShockSSMResult, ShockSSMWorldModel
 
 __all__ = [
     "WorldModelConfig",
@@ -32,4 +33,7 @@ __all__ = [
     "plot_rollout",
     "benchmark_world_models",
     "benchmark_interaction_sweep",
+    "ShockSSMConfig",
+    "ShockSSMResult",
+    "ShockSSMWorldModel",
 ]

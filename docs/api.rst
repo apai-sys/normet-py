@@ -577,3 +577,87 @@ explicit training and testing labels for retrospective reconstruction.
 Compare ``n`` and check ``status``, ``reason`` and ``unavailable`` before
 comparing runs. Deferred DML lacks a frozen predictor for this split.
 Read factual scores from inverse smoothers as reconstruction accuracy.
+
+.. # PR-08
+
+Sparse emission steps under fixed weather
+-----------------------------------------
+
+Use :class:`~normet.world_model.shock_ssm.ShockSSMWorldModel` on one
+regularly spaced series with strictly increasing dates, finite weather
+and a positive target. For example, with hourly data, train on the
+first 28 days, skip one day and estimate changes without specifying
+an intervention date.
+
+.. code-block:: python
+
+   import normet as nm
+   from normet.core.engine import resolve_engine
+
+   config = nm.ShockSSMConfig(train_size=28 * 24, embargo=24, seed=17)
+   engine = resolve_engine("shock_ssm")
+   fit = engine.fit(df, "NO2", covariates=["ws", "temp"], config=config)
+   result = engine.intervene(fit, method="exact", paired=True)
+   print(result.df[["observed", "normalised", "paired"]])
+   print(result.metadata["events"])
+
+   # Repeat the retrospective inversion as of an earlier reporting date.
+   earlier = fit.model.normalise(df.iloc[:35 * 24])
+   print(earlier.events, earlier.metadata["retrospective_as_of"])
+
+The native result exposes the two time scales separately.
+
+* **Forward estimates** in ``df`` use observations up to and including
+  the row's timestamp. Estimates are missing during training and the
+  embargo. Each subsequent state comes from the endpoint of a trailing
+  window of up to 96 observations. These are contemporaneous estimates
+  and require the current outcome. They are unsuitable as forecasts.
+* **Retrospective estimates** in ``states`` and ``events`` use the entire
+  supplied record through the reporting date. They can change when
+  more observations arrive. Pass a prefix including the original
+  training data for historical reporting. The adapter returns both
+  tables in ``metadata``.
+
+By default the training block spans 14 days or 60 rows, whichever
+is longer. A contiguous ``training`` then ``testing`` split in ``set``
+also works. Set ``train_size`` explicitly for shorter records.
+The initial block alone supplies spline knots, robust first-difference
+weather and calendar coefficients, AR(1) persistence, innovations
+and the default joint weather pool. At least 180 days of training
+enable annual modulation of weather slopes by calendar month.
+Time features come from timestamps. All weather columns move together.
+Use ``resample_df`` for a different fixed joint distribution. Dated
+reference rows must precede evaluation and end by the training cutoff.
+If the pool has a ``set`` column, every row must be labelled ``training``.
+Undated scenario rows are treated as externally fixed.
+
+The model alternates weather fitting with banded ADMM two or three
+times. The objective adds ``lambda_2`` times the squared second
+differences of trend and ``lambda_1`` times the absolute first
+differences of shock to half the residual sum of squares. The initial
+shock level is zero. Training-block extended BIC selects unset
+penalties using a spectral approximation to the trend's effective
+degrees of freedom and a penalty for the number of possible breakpoint sets.
+
+``normalised`` averages over every reference row and empirical innovation
+on the concentration scale, conditional on the lagged residual.
+``factual`` uses observed weather. ``paired`` carries the actual residual
+through the same reference pool. The log link permits exact averaging
+by factoring the two empirical means. With ``transform="identity"``,
+changes are additive and the target may include zeros.
+
+The event table reports inclusive start and end times. A final plateau
+is right-censored. Steps must exceed three robust training residual
+scales and a numerical tolerance, with at least three observations on
+either side. A local linear refit removes TV shrinkage. For a return
+to baseline within one training-block length it uses both flanks.
+``amplitude``, ``ci_low`` and ``ci_high`` are in latent units. For the log
+link, ``relative_change`` and its bounds are fractional changes.
+For the 95% intervals, each circular moving-block draw of training
+residuals supplies both a synthetic training prefix and the noise in
+each event window. The calendar and weather coefficients are re-estimated
+on that prefix. The intervals condition on the knots, penalties, state
+paths and selected boundaries, so they exclude uncertainty in detection
+and timing. Only intervals excluding zero are reported.
+Interpret these as modelled concentration changes. Attributing them
+to emissions requires stable weather responses and adequate support.
