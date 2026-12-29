@@ -94,10 +94,10 @@ plt.close(fig)
 The same audit and plot can be run directly from the CLI:
 
 ```bash
-normet deweather my1.csv \
+normet do-all my1.csv \
   --target NO2 \
-  --met-vars ws,wd,temp,RH,atmos_pres,blh,tcc,tp,ssrd \
-  --method icn --task-mode pre_intervention_frozen --freeze-at 2020-03-23 \
+  --covariates ws,wd,temp,RH,atmos_pres,blh,tcc,tp,ssrd \
+  --engine chronos --chronos-mode icn --task-mode pre_intervention_frozen --freeze-at 2020-03-23 \
   --context-length 336 --prediction-length 168 \
   --placebo-audit --placebo-horizon 168 \
   --placebo-out my1_lockdown_certificate.json \

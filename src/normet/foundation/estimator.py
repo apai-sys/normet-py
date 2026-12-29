@@ -22,7 +22,6 @@ log = logging.getLogger(__name__)
 DEFAULT_MODEL = "amazon/chronos-3-small"
 FINETUNE_MODEL = "amazon/chronos-2"
 CHRONOS_BACKEND = "chronos"
-CHRONOS_BACKEND_ALIASES = ("chronos-2", "chronos-3")
 CHRONOS_DEFAULT_SAMPLES = 8
 
 _CHRONOS3_RAW_PREDICT_KWARGS: dict[str, Any] = {
@@ -46,8 +45,8 @@ _CALENDAR_ENCODERS: dict[str, Any] = {
 
 
 def is_chronos_backend(backend: str | None) -> bool:
-    """Whether *backend* selects the zero-shot Chronos path (canonical or alias)."""
-    return str(backend or "").strip().lower() in (CHRONOS_BACKEND, *CHRONOS_BACKEND_ALIASES)
+    """Whether *backend* selects the zero-shot Chronos path."""
+    return str(backend or "").strip().lower() == CHRONOS_BACKEND
 
 
 def resolve_n_samples(n_samples: int | None, backend: str | None) -> int:

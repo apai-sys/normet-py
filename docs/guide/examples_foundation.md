@@ -237,9 +237,9 @@ at all, where `ceil((n + 1) * level) > n`, is named in
 ## From the command line
 
 ```bash
-normet deweather my_site.csv \
-  --target PM2.5 --met-vars t2m,blh,u10,v10 \
-  --n-samples 8 --out normalised.csv
+normet do-all my_site.csv \
+  --target PM2.5 --covariates t2m,blh,u10,v10 \
+  --engine chronos --n-samples 8 --out normalised.csv
 ```
 
 The command rebuilds the time grid and reports the covariate sensitivity
@@ -320,7 +320,7 @@ context observed, and averages the median forecast over anchors and horizon
 (`pdp_mean`). The band is the mean 10th-90th native quantile envelope
 (`pdp_lower`, `pdp_upper`), not a spread over training rows. Only
 meteorological covariates can be varied; the calendar is read from the target's
-own history. The CLI exposes the same call as `normet chronos-pdp`.
+own history. The CLI exposes the same call as `normet chronos pdp`.
 
 ## Grouping sites by how they behave
 
@@ -497,7 +497,7 @@ daily means directly (`nm.chronos_backtest(..., target_aggregation="max")` or
 `est.forecast_aggregate(...)`), avoiding post-hoc aggregation of marginal hourly
 quantiles. For strict origin-time meteorological replay without reanalysis
 leakage, supply a `VintageForecastTable` via `vintage_df=` (or `--vintage-data`
-on `normet backtest`) and tag the meteorological provenance with
+on `normet audit backtest`) and tag the meteorological provenance with
 `weather_source="operational_forecast"` vs `"era5_reanalysis"`.
 
 ## Frozen policy baselines
@@ -505,7 +505,7 @@ on `normet backtest`) and tag the meteorological provenance with
 `ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)` freezes all target
 history at `freeze_at`: observations after it cannot change the no-policy baseline.
 Pair it with `nm.run_pre_intervention_placebo_audit(...)` and
-`nm.frozen_policy_effect_interval(...)` (or `normet deweather --task-mode
+`nm.frozen_policy_effect_interval(...)` (or `normet do-all --engine chronos --chronos-mode icn --task-mode
 pre_intervention_frozen --freeze-at ... --placebo-audit`) for rolling
 pre-intervention placebo falsification, placebo t and finite-sample conformal
 intervals, JSON/Markdown certificates, and two-panel figures via

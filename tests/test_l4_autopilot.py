@@ -247,7 +247,7 @@ def test_tools_paths_and_mcp(tmp_path, monkeypatch):
     weather().to_csv(source, index=False)
     monkeypatch.setattr(tools, "_start", lambda kind, argv, label: argv)
     argv = tools.start_autopilot(data=str(source), backend="world_model")
-    assert argv[:2] == ["autopilot", str(source)]
+    assert argv[:3] == ["lab", "autopilot", str(source)]
     assert len(m.CORE_TOOLS) == 14 and len(m._MCP_METHODS) + 1 == 46
     assert {"epistemic_audit", "start_autopilot", "export_capsule", "verify_capsule"} <= dict(
         m._MCP_METHODS
@@ -267,6 +267,7 @@ def test_cli(tmp_path):
     result = runner.invoke(
         cli,
         [
+            "lab",
             "autopilot",
             str(source),
             "--backend",
@@ -282,9 +283,9 @@ def test_cli(tmp_path):
     assert result.exit_code == 0, result.output
     assert "REFUSED" in result.output
     capsule = tmp_path / "capsule.zip"
-    assert runner.invoke(cli, ["verify-capsule", str(capsule)]).exit_code == 0
+    assert runner.invoke(cli, ["lab", "verify-capsule", str(capsule)]).exit_code == 0
     capsule.write_bytes(b"corrupt")
-    assert runner.invoke(cli, ["verify-capsule", str(capsule)]).exit_code != 0
+    assert runner.invoke(cli, ["lab", "verify-capsule", str(capsule)]).exit_code != 0
 
 
 def test_auto_short_record_uses_injected_icn_and_disables_debias(monkeypatch):

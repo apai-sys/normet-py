@@ -30,7 +30,7 @@ def _register(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
-        "invert-footprints",
+        "invert-multisite",
         "--footprint@footprints:multi --series@series_path!:ex --date-col --unit-col --value-col --region-cols --spatial-alpha:float --spatial-scale-km:float --n-bootstrap:int --seed:int",
         OPT_OUT_DIR,
         arg=None,
@@ -93,7 +93,7 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(f"[invert-footprints] wrote {out_dir}")
 
     @builder.command(
-        "invert-source",
+        "invert",
         "--series@series_path!:ex --date-col --value-col --region-cols --alpha --signed:flag=0 --n-bootstrap:int --block-length:int --seed:int --window-days:float --step-days:float --min-window-obs:int",
         OPT_OUT_DIR,
         OPT_CFG,
@@ -156,7 +156,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "cluster-trajectories",
+        "cluster",
         "--tdumps! --min-hours:float --site --n-clusters:int --max-clusters:int --n-points:int --z-scale:float --metric:ch=euclidean|angle --backend:ch=python|rust --series@series_path:ex --value-col --date-col --tolerance",
         OPT_OUT_DIR,
         arg=None,
@@ -205,7 +205,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "footprint-matrix",
+        "footprint",
         "--tdumps! --region-file!:ex --min-hours:float --no-blh-coupled:flag=0 --blh-factor:float --decay-hours:float --scavenging-coeff:float",
         OPT_OUT_CFG,
         arg=None,

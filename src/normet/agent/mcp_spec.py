@@ -48,8 +48,8 @@ _MCP_METHODS: tuple[tuple[str, str], ...] = (
     ),
     (
         "start_do_all",
-        "Start a job to train a model on covariates and normalise meteorology (standard/dml; "
-        "auto/fast/exact/mc). Writes normalised.csv and run.joblib; poll normet_job_status.",
+        "Start a unified normalisation job (engine: tree|crossfit|dml|world_model|chronos|shock_ssm|iv; "
+        "integration: auto|exact|fast|mc; climate: record|static|shifting|dual_penalty). Poll normet_job_status.",
     ),
     (
         "start_decompose",

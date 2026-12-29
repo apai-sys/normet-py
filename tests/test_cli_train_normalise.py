@@ -85,7 +85,7 @@ def test_train_then_normalise_is_do_all(files, tmp_path):
     common = ["--resample-vars", "ws,temp", "--n-samples", "12"]
     _ok(
         "do-all", files["table"], "--target", "NO2", "--covariates", COVARIATES,
-        "--backend", "lightgbm", "--config", files["config"],
+        "--tree-backend", "lightgbm", "--config", files["config"],
         "--out", tmp_path / "all.csv", *common,
     )  # fmt: skip
     _ok("normalise", files["run"], "--out", tmp_path / "two.csv", *common)
@@ -126,14 +126,14 @@ def test_the_chosen_variables_alone_are_resampled(files, tmp_path):
 def test_the_fast_track_and_its_strata_are_chosen_on_normalise(files, tmp_path):
     """``normalise`` takes the integration method and strata ``do-all`` does."""
     _ok(
-        "normalise", files["run"], "--method", "fast", "--n-strata", "40",
+        "normalise", files["run"], "--integration", "fast", "--n-strata", "40",
         "--out", tmp_path / "fast.csv",
     )  # fmt: skip
     frame = pd.read_csv(tmp_path / "fast.csv")
     assert "normalised" in frame.columns
     # The strata reach the engine: a one-stratum pass is a plain average.
     _ok(
-        "normalise", files["run"], "--method", "fast", "--n-strata", "20",
+        "normalise", files["run"], "--integration", "fast", "--n-strata", "20",
         "--out", tmp_path / "coarse.csv",
     )  # fmt: skip
     assert pd.read_csv(tmp_path / "coarse.csv")["normalised"].notna().all()
@@ -149,7 +149,7 @@ def test_weather_is_drawn_from_the_dataset_given(files, tmp_path):
     pd.DataFrame({"ws": [2.5, 2.5, np.nan], "temp": [11.0, 11.0, 30.0]}).to_csv(pool, index=False)
     result = _ok(
         "normalise", files["run"], "--resample-data", pool, "--n-samples", "6",
-        "--method", "mc", "--out", tmp_path / "pool_out.csv", "--run-path", tmp_path / "pooled",
+        "--integration", "mc", "--out", tmp_path / "pool_out.csv", "--run-path", tmp_path / "pooled",
     )  # fmt: skip
     assert "2 rows, 1 incomplete row(s) left out" in result.output
     run = load_run(files["run"])
@@ -205,8 +205,8 @@ def test_do_all_dml_draws_from_the_dataset_given(files, tmp_path):
     ).to_csv(pool, index=False)
     common = [
         "do-all", files["table"], "--target", "NO2", "--covariates", COVARIATES,
-        "--backend", "lightgbm", "--config", files["config"],
-        "--normalise-method", "dml", "--n-samples", "6", "--resample-vars", "ws,temp",
+        "--engine", "dml", "--tree-backend", "lightgbm", "--config", files["config"],
+        "--n-samples", "6", "--resample-vars", "ws,temp",
     ]  # fmt: skip
     _ok(*common, "--out", tmp_path / "record.csv")
     _ok(*common, "--out", tmp_path / "pooled.csv", "--resample-data", pool)
@@ -221,14 +221,15 @@ def test_do_all_dml_draws_from_the_dataset_given(files, tmp_path):
     assert "needs a 'date' column" in result.output
 
 
-def test_do_all_chronos_refuses_a_dataset(files, tmp_path):
+def test_do_all_chronos_deweather_refuses_a_dataset(files, tmp_path):
     result = _invoke(
         "do-all", files["table"], "--target", "NO2", "--covariates", "ws,temp",
-        "--backend", "chronos", "--resample-data", files["table"],
+        "--engine", "chronos", "--chronos-mode", "deweather",
+        "--resample-data", files["table"],
         "--out", tmp_path / "never.csv",
     )  # fmt: skip
     assert result.exit_code != 0
-    assert "--resample-data needs a trained model" in result.output
+    assert "--resample-data with --engine chronos requires --chronos-mode icn" in result.output
 
 
 SETTINGS = '{"n_trials": 2, "cv_folds": 3, "nrounds": 15, "early_stopping_rounds": 0}'
@@ -246,15 +247,41 @@ def test_model_settings_given_as_json_reach_the_backend(files, tmp_path, monkeyp
         return real(*args, **kwargs)
 
     monkeypatch.setattr(lgb_backend, "train_lgb", spy)
-    extra = {
-        "train": ["--run-path", tmp_path / "model"],
-        "do-all": ["--out", tmp_path / "out.csv", "--n-samples", "3"],
-        "decompose": ["--out", tmp_path / "out.csv", "--n-samples", "3"],
+    cmd_args = {
+        "train": [
+            "train",
+            files["table"],
+            "--backend",
+            "lightgbm",
+            "--run-path",
+            tmp_path / "model",
+        ],
+        "do-all": [
+            "do-all",
+            files["table"],
+            "--tree-backend",
+            "lightgbm",
+            "--out",
+            tmp_path / "out.csv",
+            "--n-samples",
+            "3",
+        ],
+        "decompose": [
+            "analyse",
+            "decompose",
+            files["table"],
+            "--backend",
+            "lightgbm",
+            "--out",
+            tmp_path / "out.csv",
+            "--n-samples",
+            "3",
+        ],
     }[command]
     _ok(
-        command, files["table"], "--target", "NO2", "--covariates", COVARIATES,
-        "--backend", "lightgbm", "--model-config", SETTINGS,
-        "--split-method", "ts", "--train-fraction", "0.6", *extra,
+        *cmd_args, "--target", "NO2", "--covariates", COVARIATES,
+        "--model-config", SETTINGS,
+        "--split-method", "ts", "--train-fraction", "0.6",
     )  # fmt: skip
     assert seen and all(config == json.loads(SETTINGS) for config in seen)
 
@@ -304,7 +331,7 @@ def test_the_anchors_reach_the_engine_and_the_archive(files, tmp_path, monkeypat
 
     monkeypatch.setattr(da, "normalise", spy)
     _ok(
-        "normalise", files["run"], "--method", "fast", "--n-anchors", "0",
+        "normalise", files["run"], "--integration", "fast", "--n-anchors", "0",
         "--out", tmp_path / "plain.csv", "--run-path", tmp_path / "plain",
     )  # fmt: skip
     assert seen == [0]

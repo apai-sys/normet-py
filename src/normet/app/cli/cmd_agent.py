@@ -73,14 +73,14 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(f"Capsule {result.capsule_path}")
 
     @builder.command(
-        "lab",
+        "study",
         "--question! --target --date-col --backend --unit-col --treated-unit --cutoff --site-col",
         "--max-revisions:int --n-cores:int --n-samples:int --seed:int --model-config --memory-db:out",
         click.option("--met-cols", "--covariates"),
         click.option("--met-shifts", "--counterfactual-met-shifts"),
         click.option("--out", "--output-dir", type=builder.directory, required=True),
     )
-    def lab_cmd(input: Path, **opts: Any) -> None:
+    def study_cmd(input: Path, **opts: Any) -> None:
         """Run a preregistered offline study and write its report and capsule."""
         from contextlib import ExitStack
 
@@ -188,6 +188,7 @@ def _register_reporting(builder: CommandBuilder) -> None:
     def report_cmd(
         run_path: Path, out_path: Path, title: str | None, extra_images: tuple[Path, ...], lang: str
     ) -> None:
+        """Render a saved run archive as an HTML or Markdown provenance report."""
         from ... import load_run
         from ...reporting.report import generate_html, report_to_markdown
 
@@ -204,6 +205,7 @@ def _register_reporting(builder: CommandBuilder) -> None:
 
     @builder.command("info", arg=None)
     def info_cmd() -> None:
+        """Show installed package versions, dependencies and available backends."""
         import importlib.metadata as md
 
         def _v(pkg: str) -> str:

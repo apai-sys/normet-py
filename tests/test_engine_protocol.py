@@ -86,8 +86,6 @@ assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
         ("crossfit", "dml"),
         ("icn", "icn"),
         ("chronos", "icn"),
-        ("chronos-2", "icn"),
-        (" Chronos-3 ", "icn"),
         ("world_model", "world_model"),
     ],
 )
@@ -120,7 +118,7 @@ def test_registration_is_lazy_and_atomic(monkeypatch: pytest.MonkeyPatch) -> Non
     assert resolve_engine("ex").name == "tree" and calls == [True]
     with pytest.raises(ConfigError, match="already registered"):
         register_engine("other", factory, aliases=("new", "ChroNos"))
-    for name in ("other", "new", "unknown", " "):
+    for name in ("other", "new", "unknown", " ", "chronos-2", "chronos-3"):
         with pytest.raises(ConfigError):
             resolve_engine(name)
 
@@ -249,7 +247,7 @@ def test_icn_parity() -> None:
     legacy = normalise_in_context(
         est, to_indexed_frame(df), "NO2", met_features=WEATHER, schema="normet", **options
     )
-    engine = resolve_engine("chronos-3")
+    engine = resolve_engine("chronos")
     fit = engine.fit(df, "NO2", covariates=WEATHER, estimator=est, **options)
     result = engine.intervene(fit, variables_resample=WEATHER)
     _parity(result, legacy.to_normet_frame(include_factual=True))

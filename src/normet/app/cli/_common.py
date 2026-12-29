@@ -61,6 +61,10 @@ def _save_table(
             for k, v in metadata.get("config", {}).items()
             if k
             in (
+                "engine",
+                "tree_backend",
+                "integration",
+                "climate",
                 "backend",
                 "method",
                 "n_strata",
@@ -225,6 +229,10 @@ def _single_config(cfg: dict[str, Any]) -> Any:
         "resample_df",
     }
     given = {k: v for k, v in cfg.items() if k in known and v is not None}
+    if cfg.get("tree_backend") is not None and "backend" not in given:
+        given["backend"] = cfg["tree_backend"]
+    if cfg.get("integration") is not None and "method" not in given:
+        given["method"] = cfg["integration"]
     given.update(
         target=cfg.get("target") or "value",
         covariates=_split_csv(cfg.get("covariates")),
@@ -232,7 +240,7 @@ def _single_config(cfg: dict[str, Any]) -> Any:
         or _split_csv(cfg.get("variables_resample")),
         verbose=True,
     )
-    given.setdefault("backend", "flaml")
+    given.setdefault("backend", "lightgbm")
     for name, kind in (("seed", int), ("n_samples", int), ("train_fraction", float)):
         if name in given:
             given[name] = kind(given[name])
@@ -311,6 +319,24 @@ def _source_alpha(value: Any) -> float | str | list[float]:
 def _finite_or_none(value: float) -> float | None:
     n = float(value)
     return n if math.isfinite(n) else None
+
+
+def _json_clean(obj: Any) -> Any:
+    import numpy as np
+
+    if isinstance(obj, dict):
+        return {str(k): _json_clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_clean(v) for v in obj]
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        return _finite_or_none(float(obj))
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+    return obj
 
 
 def _merge_cli_over_yaml(yaml_cfg: Any, cli_args: dict[str, Any]) -> dict[str, Any]:
@@ -457,6 +483,13 @@ class CommandBuilder:
             else:
                 out.append(it)
         return out
+
+    def subgroup(self, name: str, help_text: str = "") -> CommandBuilder:
+        def _subgroup() -> None:
+            pass
+
+        sub = self.group.group(name=name, help=help_text)(_subgroup)
+        return CommandBuilder(self.click, sub)
 
     def command(
         self, name: str, *specs: Any, arg: str | None = "input"

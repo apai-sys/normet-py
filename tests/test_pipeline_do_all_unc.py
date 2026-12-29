@@ -318,11 +318,7 @@ def test_ensemble_weights_come_from_the_test_split(monkeypatch):
 
 
 def test_do_all_unc_chronos_shares_single_checkpoint(monkeypatch):
-    """do_all_unc(..., backend='chronos-2') loads one checkpoint across all seeds.
-
-    The legacy alias must dispatch to the single shared Chronos path, and the
-    mod-stats row carries the canonical backend name.
-    """
+    """do_all_unc(..., backend='chronos') loads one checkpoint across all seeds."""
     import normet.foundation.estimator as est_mod
     from normet.pipeline.do_all import do_all_unc
 
@@ -359,7 +355,7 @@ def test_do_all_unc_chronos_shares_single_checkpoint(monkeypatch):
     out, mod_stats = do_all_unc(
         df=df,
         target="PM2.5",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["ws"],
         n_samples=2,
         n_models=3,
@@ -404,7 +400,7 @@ def test_do_all_unc_defaults_to_the_block_bootstrap_with_t_bands(synthetic_aq):
 @pytest.mark.parametrize(
     "option",
     [
-        {"backend": "chronos-2"},
+        {"backend": "chronos"},
         {"backend": "world_model"},
         {"normalise_method": "dml"},
         {"cross_fit": True},

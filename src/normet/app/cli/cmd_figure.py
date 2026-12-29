@@ -537,6 +537,7 @@ def _register(builder: CommandBuilder) -> None:
         OPT_OUT,
     )
     def figure_cmd(**opts: Any) -> None:
+        """Render a finished result table at publication print dimensions."""
         import matplotlib
 
         matplotlib.use("Agg", force=True)

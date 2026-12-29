@@ -28,7 +28,7 @@ def _register(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
-        "scm",
+        "run",
         "--treated~ --donors~ --cutoff~",
         OPT_SCM_COLS,
         f"--backend@scm_backend:ch={SCM_ALL} --covariates~ --resample-vars~ --deweather-method:ch=dml|crossfit|standard --spillover-exposure --model-path:ex --draws:int",
@@ -134,7 +134,7 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(f"[select-donors] {len(table)} units ranked -> {cfg['out_path']}")
 
     @builder.command(
-        "scm-donut",
+        "donut",
         "--treated~ --cutoff~ --donors~",
         OPT_SCM_COLS,
         f"--backend@scm_backend:ch={SCM_PANEL} --radii --lat-col --lon-col --min-donors:int",
@@ -206,7 +206,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "scm-staggered",
+        "staggered",
         "--treated! --cutoffs! --donors~",
         OPT_SCM_COLS,
         f"--backend@scm_backend:ch={SCM_ALL} --post-agg:ch=mean|sum --include-not-yet-treated:flag=0 --horizon:int --max-permutations:int --seed:int --cores@n_cores:int --met-vars --events-out:out",
@@ -263,7 +263,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "scm-screen",
+        "screen",
         "--treated~ --donors~",
         OPT_SCM_COLS,
         "--lat-col --lon-col --min-distance-km:float --max-distance-km:float --exclude-sectors --n-sectors:int",

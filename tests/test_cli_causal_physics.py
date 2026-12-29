@@ -66,7 +66,8 @@ def test_cli_met_features_stability(tmp_path: Path) -> None:
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "met-features",
+            "physics",
+            "features",
             str(inp),
             "--include-stability",
             "--upper-temp",
@@ -94,13 +95,14 @@ def test_cli_mediation_and_tracer_commands(tmp_path: Path) -> None:
     runner = CliRunner()
     cli = _build_cli()
 
-    # 1. audit-mediation
+    # 1. audit mediation
     med_txt = tmp_path / "med.txt"
     med_json = tmp_path / "med.json"
     r1 = runner.invoke(
         cli,
         [
-            "audit-mediation",
+            "audit",
+            "mediation",
             str(inp),
             "--target",
             "value",
@@ -120,12 +122,13 @@ def test_cli_mediation_and_tracer_commands(tmp_path: Path) -> None:
     payload = json.loads(med_json.read_text(encoding="utf-8"))
     assert payload["over_adjustment_risk"] in ("low", "moderate", "high")
 
-    # 2. normalise-tracer
+    # 2. physics tracer
     tr_out = tmp_path / "tracer.csv"
     r2 = runner.invoke(
         cli,
         [
-            "normalise-tracer",
+            "physics",
+            "tracer",
             str(inp),
             "--target",
             "value",
@@ -141,12 +144,13 @@ def test_cli_mediation_and_tracer_commands(tmp_path: Path) -> None:
     df_tr = pd.read_csv(tr_out)
     assert {"observed", "normalised", "ratio"} <= set(df_tr.columns)
 
-    # 3. normalise-path with Estimand C decoupling
+    # 3. physics path with Estimand C decoupling
     path_out = tmp_path / "path.csv"
     r3 = runner.invoke(
         cli,
         [
-            "normalise-path",
+            "physics",
+            "path",
             str(inp),
             "--target",
             "value",
@@ -186,12 +190,13 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     runner = CliRunner()
     cli = _build_cli()
 
-    # 1. calibrate-met
+    # 1. physics calibrate-met
     cal_out = tmp_path / "cal.csv"
     cal_sum = tmp_path / "cal.json"
     r1 = runner.invoke(
         cli,
         [
+            "physics",
             "calibrate-met",
             str(inp),
             "--met-col",
@@ -210,12 +215,13 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert "blh_calibrated" in pd.read_csv(cal_out).columns
     assert "reliability_overall" in json.loads(cal_sum.read_text(encoding="utf-8"))
 
-    # 1b. fuse-blh (zero-sonde RTS Kalman fusion)
+    # 1b. physics fuse-blh (zero-sonde RTS Kalman fusion)
     fuse_out = tmp_path / "fused.csv"
     fuse_sum = tmp_path / "fused.json"
     r1b = runner.invoke(
         cli,
         [
+            "physics",
             "fuse-blh",
             str(inp),
             "--blh-col",
@@ -239,14 +245,15 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert "proxy_r2_oof" in fuse_payload
     assert "kalman_weight_day" in fuse_payload
 
-    # 2. simex-deweather (with AR(1) autocorrelated error option)
+    # 2. physics simex (with AR(1) autocorrelated error option)
     sim_out = tmp_path / "simex.csv"
     curve_out = tmp_path / "curve.csv"
     sim_sum = tmp_path / "simex.json"
     r2 = runner.invoke(
         cli,
         [
-            "simex-deweather",
+            "physics",
+            "simex",
             str(inp),
             "--target",
             "value",
@@ -275,17 +282,19 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert len(pd.read_csv(curve_out)) == 4
     assert json.loads(sim_sum.read_text(encoding="utf-8"))["error_autocorr"] == pytest.approx(0.7)
 
-    # 2b. world-model with explicit background subtraction (--background auto)
+    # 2b. do-all --engine world_model with explicit background subtraction (--background auto)
     wm_out = tmp_path / "wm.csv"
     wm_sum = tmp_path / "wm.json"
     r_wm = runner.invoke(
         cli,
         [
-            "world-model",
+            "do-all",
             str(inp),
+            "--engine",
+            "world_model",
             "--target",
             "value",
-            "--met",
+            "--covariates",
             "ws,blh",
             "--background",
             "auto",
@@ -303,13 +312,14 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert "value" in wm_payload["bg_offset"]
     assert wm_payload["bg_offset"]["value"] >= 0.0
 
-    # 3. audit-eiv on the simex output aligned with input meteorology
+    # 3. audit eiv on the simex output aligned with input meteorology
     eiv_txt = tmp_path / "eiv.txt"
     eiv_json = tmp_path / "eiv.json"
     r3 = runner.invoke(
         cli,
         [
-            "audit-eiv",
+            "audit",
+            "eiv",
             str(sim_out),
             "--met",
             str(inp),
@@ -327,11 +337,12 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
         "high",
     )
 
-    # 4. diagnose includes integrated Trap 1 & Trap 3 audits by default, and flags suppress them
+    # 4. audit diagnose includes integrated Trap 1 & Trap 3 audits by default, and flags suppress them
     diag_txt = tmp_path / "diag.txt"
     r4 = runner.invoke(
         cli,
         [
+            "audit",
             "diagnose",
             str(sim_out),
             "--met",
@@ -352,6 +363,7 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     r4_off = runner.invoke(
         cli,
         [
+            "audit",
             "diagnose",
             str(sim_out),
             "--met",
@@ -391,6 +403,7 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     r5 = runner.invoke(
         cli,
         [
+            "audit",
             "diagnose",
             str(sim_out),
             "--model",
@@ -466,14 +479,15 @@ def test_agent_tools_sync_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "simex_deweather",
         "world_model",
     ]
-    assert captured[0][1][0] == "normalise-path"
+    assert captured[0][1][:2] == ["physics", "path"]
     assert "--dispersion-vars" in captured[0][1]
     assert "--decouple-direct-thermal" in captured[0][1]
     assert "--heating-base" in captured[0][1]
-    assert captured[1][1][0] == "normalise-tracer"
+    assert captured[1][1][:2] == ["physics", "tracer"]
     assert "--tracer" in captured[1][1]
-    assert captured[2][1][0] == "simex-deweather"
+    assert captured[2][1][:2] == ["physics", "simex"]
     assert "--noise-sd" in captured[2][1]
     assert "--error-autocorr" in captured[2][1]
-    assert captured[3][1][0] == "world-model"
+    assert captured[3][1][0] == "do-all"
+    assert "--engine" in captured[3][1] and "world_model" in captured[3][1]
     assert "--background" in captured[3][1]

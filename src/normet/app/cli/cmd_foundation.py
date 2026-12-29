@@ -77,304 +77,310 @@ def _load_chronos(
     return est
 
 
-def _register(builder: CommandBuilder) -> None:
-    click = builder.click
+def _run_chronos_do_all(input_path: Path, cfg: dict[str, Any], click: Any) -> None:
+    import numpy as np
 
-    @builder.command(
-        "deweather",
-        "--target~ --met-vars~ --date-col --n-samples:int --quantiles --resample-data:ex",
-        OPT_CHRONOS,
-        "--method:ch=deweather|icn --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-horizon:int --placebo-out:out --placebo-plot:out --seed:int",
-        click.option("--estimate", hidden=True),  # removed: says where the paired estimate is
-        OPT_OUT_CFG,
+    from ... import make_run, save_run
+    from ...core.exceptions import ConfigError
+    from ...foundation import ChronosRunner, resolve_chronos_run_spec
+
+    df = _load_table(input_path)
+    method = cfg.get("chronos_mode") or "icn"
+    log_tf = bool(cfg.get("log_transform"))
+    include_factual = bool(cfg.get("include_factual"))
+    if method not in ("deweather", "icn"):
+        raise click.BadParameter(f"--chronos-mode must be 'icn' or 'deweather', got {method!r}")
+    if log_tf and method != "icn":
+        raise click.BadParameter(
+            "--log-transform with --engine chronos requires --chronos-mode icn"
+        )
+    if cfg.get("paired") is True and method != "icn":
+        raise click.BadParameter("--paired with --engine chronos requires --chronos-mode icn")
+    pairing, point_est, debias = (
+        cfg.get("pairing"),
+        cfg.get("point_estimate"),
+        None if cfg.get("debias") is None else bool(cfg["debias"]),
     )
-    def deweather_cmd(input: Path, **opts: Any) -> None:
-        import numpy as np
+    tau, save_bank, bank_path = (
+        cfg.get("surprise_tau"),
+        cfg.get("save_bank"),
+        cfg.get("bank_path"),
+    )
+    direction, gap_h = cfg.get("direction"), cfg.get("gap_h")
+    placebo_audit_flag = bool(cfg.get("placebo_audit"))
+    placebo_horizon = cfg.get("placebo_horizon")
+    placebo_out = cfg.get("placebo_out")
+    placebo_plot = cfg.get("placebo_plot")
+    placebo_requested = bool(
+        placebo_audit_flag
+        or placebo_out is not None
+        or placebo_plot is not None
+        or placebo_horizon is not None
+    )
+    if placebo_requested and (
+        method != "icn"
+        or cfg.get("task_mode") != "pre_intervention_frozen"
+        or not cfg.get("freeze_at")
+    ):
+        raise click.BadParameter(
+            "--placebo-audit/--placebo-horizon/--placebo-out/--placebo-plot "
+            "require --chronos-mode icn --task-mode pre_intervention_frozen --freeze-at"
+        )
+    if placebo_requested and bank_path:
+        raise click.BadParameter(
+            "--placebo-audit cannot be combined with --bank (requires a live Chronos estimator)"
+        )
+    if (pairing, point_est, debias) != (None, None, None) and method != "icn":
+        raise click.BadParameter("--pairing/--point-estimate/--debias require --chronos-mode icn")
+    if (tau, save_bank, bank_path, direction, gap_h) != (
+        None,
+        None,
+        None,
+        None,
+        None,
+    ) and method != "icn":
+        raise click.BadParameter(
+            "--surprise-tau/--save-bank/--bank/--direction/--gap-h require --chronos-mode icn"
+        )
+    if cfg.get("resample_data") and method != "icn":
+        raise click.UsageError("--resample-data with --engine chronos requires --chronos-mode icn")
+    if save_bank and bank_path:
+        raise click.BadParameter("--save-bank and --bank are mutually exclusive")
+    if bank_path:
+        from ...foundation import ICNDrawBank
 
-        from ...core.exceptions import ConfigError
-        from ...foundation import (
-            ChronosRunner,
-            resolve_chronos_run_spec,
-        )
-        from ...foundation.run_spec import ESTIMATE_REMOVED
-
-        cfg = _cfg_from_opts(opts)
-        if cfg.get("estimate") is not None:
-            raise click.BadParameter(ESTIMATE_REMOVED)
-        df, method, log_tf = (
-            _load_table(input),
-            cfg.get("method") or "icn",
-            bool(cfg.get("log_transform")),
-        )
-        include_factual = bool(cfg.get("include_factual"))
-        if method not in ("deweather", "icn"):
-            raise click.BadParameter(f"method must be 'deweather' or 'icn', got {method!r}")
-        if log_tf and method != "icn":
-            raise click.BadParameter("--log-transform requires --method icn")
-        pairing, point_est, debias = (
-            cfg.get("pairing"),
-            cfg.get("point_estimate"),
-            None if cfg.get("debias") is None else bool(cfg["debias"]),
-        )
-        tau, save_bank, bank_path = (
-            cfg.get("surprise_tau"),
-            cfg.get("save_bank"),
-            cfg.get("bank_path"),
-        )
-        direction, gap_h = cfg.get("direction"), cfg.get("gap_h")
-        placebo_audit_flag = bool(cfg.get("placebo_audit"))
-        placebo_horizon = cfg.get("placebo_horizon")
-        placebo_out = cfg.get("placebo_out")
-        placebo_plot = cfg.get("placebo_plot")
-        placebo_requested = bool(
-            placebo_audit_flag
-            or placebo_out is not None
-            or placebo_plot is not None
-            or placebo_horizon is not None
-        )
-        if placebo_requested and (
-            method != "icn"
-            or cfg.get("task_mode") != "pre_intervention_frozen"
-            or not cfg.get("freeze_at")
-        ):
+        if pairing is not None or point_est is not None:
             raise click.BadParameter(
-                "--placebo-audit/--placebo-horizon/--placebo-out/--placebo-plot "
-                "require --method icn --task-mode pre_intervention_frozen --freeze-at"
+                "--pairing/--point-estimate are fixed when the draw bank is built; re-build the bank to change them"
             )
-        if placebo_requested and bank_path:
-            raise click.BadParameter(
-                "--placebo-audit cannot be combined with --bank (requires a live Chronos estimator)"
-            )
-        if (pairing, point_est, debias) != (None, None, None) and method != "icn":
-            raise click.BadParameter("--pairing/--point-estimate/--debias require --method icn")
-        if (tau, save_bank, bank_path, direction, gap_h) != (
-            None,
-            None,
-            None,
-            None,
-            None,
-        ) and method != "icn":
-            raise click.BadParameter(
-                "--surprise-tau/--save-bank/--bank/--direction/--gap-h require --method icn"
-            )
-        if save_bank and bank_path:
-            raise click.BadParameter("--save-bank and --bank are mutually exclusive")
-        if bank_path:
-            from ...foundation import ICNDrawBank
-
-            if pairing is not None or point_est is not None:
-                raise click.BadParameter(
-                    "--pairing/--point-estimate are fixed when the draw bank is built; re-build the bank to change them"
-                )
-            bank_loaded = ICNDrawBank.load(bank_path)
-            icn_res = bank_loaded.aggregate(
-                schema="normet", surprise_tau=float(tau) if tau is not None else None
-            )
-            if debias:
-                if not (met := _split_csv(cfg.get("met_vars"))):
-                    raise click.UsageError("--debias needs --met-vars")
-                from ...foundation import debias_icn_residuals
-
-                icn_res = debias_icn_residuals(
-                    icn_res,
-                    _prep_chronos(df, cfg.get("date_col") or "date", met, "deweather"),
-                    met_cols=met,
-                    seed=_cfg_int(cfg, "seed", _SEED),
-                )
-            out_bank = icn_res.to_normet_frame(include_factual=include_factual)
-            import datetime as _dt
-
-            from ...utils.cache import dependency_versions
-            from ...utils.provenance import _normet_version, source_fingerprint
-
-            bank_design = getattr(bank_loaded, "design", None)
-            bank_meta = {
-                "kind": "chronos_deweather_bank",
-                "timestamp": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-                "normet_version": _normet_version(),
-                "source_sha256": source_fingerprint(),
-                "python_version": sys.version.split()[0],
-                "dependencies": dict(dependency_versions()),
-                "seed": int(getattr(bank_design, "seed", _cfg_int(cfg, "seed", _SEED))),
-                "result_shape": list(out_bank.shape),
-                "chronos_run_spec": {
-                    "spec_version": 1,
-                    "method": "icn",
-                    "from_draw_bank": True,
-                    "design": dict(bank_design.__dict__) if bank_design is not None else {},
-                    "diagnostics": getattr(icn_res, "diagnostics", {}),
-                },
-            }
-            _save_table(out_bank.reset_index(), Path(cfg["out_path"]), metadata=bank_meta)
-            click.echo(f"[deweather] re-aggregated bank {bank_path}; wrote {cfg['out_path']}")
-            return
-        target = _require_option(cfg, "target", "--target")
-        if not (met := _split_csv(cfg.get("met_vars"))):
-            raise click.UsageError(
-                "--met-vars is required: Chronos conditions on meteorology through its covariate channel."
-            )
-        df = _prep_chronos(df, cfg.get("date_col") or "date", [target, *met], "deweather")
-        quantiles = (
-            tuple(float(x) for x in (_split_csv(cfg.get("quantiles")) or []))
-            if cfg.get("quantiles")
-            else (0.1, 0.5, 0.9)
+        bank_loaded = ICNDrawBank.load(bank_path)
+        icn_res = bank_loaded.aggregate(
+            schema="normet", surprise_tau=float(tau) if tau is not None else None
         )
-        est, seed = _load_chronos(cfg, met, "deweather"), _cfg_int(cfg, "seed", _SEED)
+        if debias:
+            if not (met := _split_csv(cfg.get("covariates"))):
+                raise click.UsageError("--debias needs --covariates")
+            from ...foundation import debias_icn_residuals
 
-        pool_frame: pd.DataFrame | None = None
-        if cfg.get("resample_data"):
-            pp = Path(cfg["resample_data"])
-            pool_frame, _ = _load_pool(pp, met, "deweather", need_date=True)
+            icn_res = debias_icn_residuals(
+                icn_res,
+                _prep_chronos(df, cfg.get("date_col") or "date", met, "do-all:chronos"),
+                met_cols=met,
+                seed=_cfg_int(cfg, "seed", _SEED),
+            )
+        out_bank = icn_res.to_normet_frame(include_factual=include_factual)
+        if cfg.get("paired") is False:
+            out_bank = out_bank.drop(
+                columns=[c for c in out_bank if str(c) == "paired" or str(c).startswith("paired_")]
+            )
+        import datetime as _dt
 
-        mcfg: dict[str, Any] = {
-            "context_length": est.context_length,
-            **(
-                {"prediction_length": int(cfg["prediction_length"])}
-                if cfg.get("prediction_length") is not None
-                else {}
-            ),
-            **({"surprise_tau": float(tau)} if tau is not None else {}),
-            **({"paired_mode": pairing} if pairing is not None else {}),
-            **({"point_estimate": point_est} if point_est is not None else {}),
-            **({"direction": direction} if direction is not None else {}),
-            **({"gap_h": int(gap_h)} if gap_h is not None else {}),
+        from ...utils.cache import dependency_versions
+        from ...utils.provenance import _normet_version, source_fingerprint
+
+        bank_design = getattr(bank_loaded, "design", None)
+        bank_meta = {
+            "kind": "chronos_deweather_bank",
+            "timestamp": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+            "normet_version": _normet_version(),
+            "source_sha256": source_fingerprint(),
+            "python_version": sys.version.split()[0],
+            "dependencies": dict(dependency_versions()),
+            "seed": int(getattr(bank_design, "seed", _cfg_int(cfg, "seed", _SEED))),
+            "result_shape": list(out_bank.shape),
+            "chronos_run_spec": {
+                "spec_version": 1,
+                "method": "icn",
+                "from_draw_bank": True,
+                "design": dict(bank_design.__dict__) if bank_design is not None else {},
+                "diagnostics": getattr(icn_res, "diagnostics", {}),
+            },
         }
-        # For ICN, omit n_samples when unset so ICNDesign.v1 keeps its default (5), matching prior CLI behaviour.
-        n_samp_arg = (
-            int(cfg["n_samples"])
-            if cfg.get("n_samples") is not None
-            else (5 if method == "icn" else 8)
-        )
-        try:
-            spec, runtime = resolve_chronos_run_spec(
-                method=method,
-                task_mode=cfg.get("task_mode"),
-                model_config=mcfg,
-                covariates=met,
-                variables_resample=met,
-                n_samples=n_samp_arg,
-                seed=seed,
-                log_transform=log_tf,
-                quantiles=quantiles,
-                resample_df=pool_frame,
-                estimator=est,
-                freeze_at=cfg.get("freeze_at"),
-                debias=debias,
-            )
-        except (ConfigError, ValueError) as exc:
-            raise click.BadParameter(str(exc)) from exc
-        runner = ChronosRunner.open(spec, runtime)
+        _save_table(out_bank.reset_index(), Path(cfg["out_path"]), metadata=bank_meta)
+        click.echo(f"[do-all:chronos] re-aggregated bank {bank_path}; wrote {cfg['out_path']}")
+        return
 
-        if len(df) > est.context_length + est.prediction_length:
-            sh = est.covariate_sensitivity(
-                df,
-                target,
-                anchor=df.index[-est.prediction_length],
-                horizon=est.prediction_length,
-                met_features=met,
-                random_state=seed,
-            )
+    target = _require_option(cfg, "target", "--target")
+    if not (met := _split_csv(cfg.get("covariates"))):
+        raise click.UsageError(
+            "--covariates is required: Chronos conditions on meteorology through its covariate channel."
+        )
+    df = _prep_chronos(df, cfg.get("date_col") or "date", [target, *met], "do-all:chronos")
+    quantiles = (
+        tuple(float(x) for x in (_split_csv(cfg.get("quantiles")) or []))
+        if cfg.get("quantiles")
+        else (0.1, 0.5, 0.9)
+    )
+    est, seed = _load_chronos(cfg, met, "do-all:chronos"), _cfg_int(cfg, "seed", _SEED)
+
+    pool_frame: pd.DataFrame | None = None
+    if cfg.get("resample_data"):
+        pp = Path(cfg["resample_data"])
+        pool_frame, _ = _load_pool(pp, met, "do-all:chronos", need_date=True)
+
+    mcfg: dict[str, Any] = {
+        "context_length": est.context_length,
+        **(
+            {"prediction_length": int(cfg["prediction_length"])}
+            if cfg.get("prediction_length") is not None
+            else {}
+        ),
+        **({"surprise_tau": float(tau)} if tau is not None else {}),
+        **({"paired_mode": pairing} if pairing is not None else {}),
+        **({"point_estimate": point_est} if point_est is not None else {}),
+        **({"direction": direction} if direction is not None else {}),
+        **({"gap_h": int(gap_h)} if gap_h is not None else {}),
+    }
+    n_samp_arg = (
+        int(cfg["n_samples"]) if cfg.get("n_samples") is not None else (5 if method == "icn" else 8)
+    )
+    try:
+        spec, runtime = resolve_chronos_run_spec(
+            method=method,
+            task_mode=cfg.get("task_mode"),
+            model_config=mcfg,
+            covariates=met,
+            variables_resample=_split_csv(cfg.get("resample_vars")) or met,
+            n_samples=n_samp_arg,
+            seed=seed,
+            log_transform=log_tf,
+            quantiles=quantiles,
+            resample_df=pool_frame,
+            estimator=est,
+            freeze_at=cfg.get("freeze_at"),
+            debias=debias,
+        )
+    except (ConfigError, ValueError) as exc:
+        raise click.BadParameter(str(exc)) from exc
+    runner = ChronosRunner.open(spec, runtime)
+
+    if len(df) > est.context_length + est.prediction_length:
+        sh = est.covariate_sensitivity(
+            df,
+            target,
+            anchor=df.index[-est.prediction_length],
+            horizon=est.prediction_length,
+            met_features=met,
+            random_state=seed,
+        )
+        click.echo(
+            f"[do-all:chronos] covariate sensitivity: shuffling the meteorology moves the median by {sh['mean_abs_shift']:.3f} ({sh['pct_of_prediction']:.2f}% of the prediction)"
+        )
+        if sh["pct_of_prediction"] < 1.0:
             click.echo(
-                f"[deweather] covariate sensitivity: shuffling the meteorology moves the median by {sh['mean_abs_shift']:.3f} ({sh['pct_of_prediction']:.2f}% of the prediction)"
-            )
-            if sh["pct_of_prediction"] < 1.0:
-                click.echo(
-                    "[deweather] WARNING: no meaningful meteorological response — the model is autoregressing.",
-                    err=True,
-                )
-        else:
-            click.echo(
-                f"[deweather] WARNING: only {len(df)} rows; need more than {est.context_length + est.prediction_length} to run the sensitivity check",
+                "[do-all:chronos] WARNING: no meaningful meteorological response — the model is autoregressing.",
                 err=True,
             )
-        icn_diags: dict[str, Any] | None = None
-        if spec.method == "icn":
-            df_icn = runner.icn_frame(df)
-            icn_res = runner.icn(df_icn, target, save_bank=save_bank or None)
-            if save_bank:
-                click.echo(f"[deweather] saved ICN draw bank → {save_bank}")
-            icn_diags = icn_res.diagnostics
-            if placebo_requested:
-                from ...foundation import (
-                    frozen_policy_effect_interval,
-                    run_pre_intervention_placebo_audit,
-                )
-
-                assert spec.design is not None
-                p_h = (
-                    int(placebo_horizon)
-                    if placebo_horizon is not None
-                    else int(spec.design.block_h)
-                )
-                pa = run_pre_intervention_placebo_audit(
-                    est,
-                    df_icn,
-                    target,
-                    freeze_at=str(spec.freeze_at),
-                    horizon_hours=p_h,
-                    met_features=met,
-                    design=spec.design,
-                )
-                eff_summary = frozen_policy_effect_interval(icn_res, pa)
-                cert_path = (
-                    Path(placebo_out)
-                    if placebo_out is not None
-                    else Path(cfg["out_path"]).with_name(
-                        f"{Path(cfg['out_path']).stem}_placebo_audit.json"
-                    )
-                )
-                eff_summary.save(cert_path)
-                if placebo_plot is not None:
-                    import matplotlib.pyplot as plt
-
-                    plot_path = Path(placebo_plot)
-                    plot_path.parent.mkdir(parents=True, exist_ok=True)
-                    pre_win = df_icn[target].loc[
-                        (df_icn.index >= eff_summary.freeze_at - pd.Timedelta(hours=p_h))
-                        & (df_icn.index < eff_summary.freeze_at)
-                    ]
-                    fig = eff_summary.plot(pre_observed=pre_win, ylabel=target)
-                    try:
-                        fig.savefig(plot_path, dpi=300, bbox_inches="tight")
-                    finally:
-                        plt.close(fig)
-                    click.echo(f"[deweather] wrote placebo audit plot → {plot_path}")
-                placebo_p = eff_summary.placebo_p_value
-                click.echo(
-                    f"[deweather] placebo audit (n={len(pa.windows)}, "
-                    f"conformal_valid={eff_summary.conformal_valid}): "
-                    f"effect={eff_summary.mean_effect:+.3f}, "
-                    f"placebo_p={f'{placebo_p:.4f}' if placebo_p == placebo_p else 'n/a'}; "
-                    f"wrote {cert_path}"
-                )
-            out = icn_res.to_normet_frame(include_factual=include_factual)
-            click.echo(
-                f"[deweather] ICN: {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
-            )
-            if len(tail := out.dropna(subset=["normalised", "observed"])):
-                click.echo(
-                    f"[deweather] mean(normalised - observed) = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
-                )
-        else:
-            out = runner.deweather(df, target)
-            seeded = int(out.attrs.get("seeded_rows", 0))
-            if seeded:
-                click.echo(
-                    f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
-                )
-            if len(tail := out.iloc[seeded:].dropna(subset=["normalised", "observed"])):
-                click.echo(
-                    f"[deweather] mean(normalised - observed){' over the rest' if seeded else ''} = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
-                )
-        manifest_meta = runner.metadata(
-            target,
-            diagnostics=icn_diags,
-            out=out,
-            data_shape=df.shape,
-            result_shape=out.shape,
+    else:
+        click.echo(
+            f"[do-all:chronos] WARNING: only {len(df)} rows; need more than {est.context_length + est.prediction_length} to run the sensitivity check",
+            err=True,
         )
-        _save_table(out.reset_index(), Path(cfg["out_path"]), metadata=manifest_meta)
-        click.echo(f"[deweather] wrote {cfg['out_path']}")
+    icn_diags: dict[str, Any] | None = None
+    if spec.method == "icn":
+        df_icn = runner.icn_frame(df)
+        icn_res = runner.icn(df_icn, target, save_bank=save_bank or None)
+        if save_bank:
+            click.echo(f"[do-all:chronos] saved ICN draw bank → {save_bank}")
+        icn_diags = icn_res.diagnostics
+        if placebo_requested:
+            from ...foundation import (
+                frozen_policy_effect_interval,
+                run_pre_intervention_placebo_audit,
+            )
+
+            assert spec.design is not None
+            p_h = int(placebo_horizon) if placebo_horizon is not None else int(spec.design.block_h)
+            pa = run_pre_intervention_placebo_audit(
+                est,
+                df_icn,
+                target,
+                freeze_at=str(spec.freeze_at),
+                horizon_hours=p_h,
+                met_features=met,
+                design=spec.design,
+            )
+            eff_summary = frozen_policy_effect_interval(icn_res, pa)
+            cert_path = (
+                Path(placebo_out)
+                if placebo_out is not None
+                else Path(cfg["out_path"]).with_name(
+                    f"{Path(cfg['out_path']).stem}_placebo_audit.json"
+                )
+            )
+            eff_summary.save(cert_path)
+            if placebo_plot is not None:
+                import matplotlib.pyplot as plt
+
+                plot_path = Path(placebo_plot)
+                plot_path.parent.mkdir(parents=True, exist_ok=True)
+                pre_win = df_icn[target].loc[
+                    (df_icn.index >= eff_summary.freeze_at - pd.Timedelta(hours=p_h))
+                    & (df_icn.index < eff_summary.freeze_at)
+                ]
+                fig = eff_summary.plot(pre_observed=pre_win, ylabel=target)
+                try:
+                    fig.savefig(plot_path, dpi=300, bbox_inches="tight")
+                finally:
+                    plt.close(fig)
+                click.echo(f"[do-all:chronos] wrote placebo audit plot → {plot_path}")
+            placebo_p = eff_summary.placebo_p_value
+            click.echo(
+                f"[do-all:chronos] placebo audit (n={len(pa.windows)}, "
+                f"conformal_valid={eff_summary.conformal_valid}): "
+                f"effect={eff_summary.mean_effect:+.3f}, "
+                f"placebo_p={f'{placebo_p:.4f}' if placebo_p == placebo_p else 'n/a'}; "
+                f"wrote {cert_path}"
+            )
+        out = icn_res.to_normet_frame(include_factual=include_factual)
+        if cfg.get("paired") is False:
+            out = out.drop(
+                columns=[c for c in out if str(c) == "paired" or str(c).startswith("paired_")]
+            )
+        click.echo(
+            f"[do-all:chronos] ICN: {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
+        )
+        if len(tail := out.dropna(subset=["normalised", "observed"])):
+            click.echo(
+                f"[do-all:chronos] mean(normalised - observed) = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
+            )
+    else:
+        out = runner.deweather(df, target)
+        seeded = int(out.attrs.get("seeded_rows", 0))
+        if seeded:
+            click.echo(
+                f"[do-all:chronos] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
+            )
+        if len(tail := out.iloc[seeded:].dropna(subset=["normalised", "observed"])):
+            click.echo(
+                f"[do-all:chronos] mean(normalised - observed){' over the rest' if seeded else ''} = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
+            )
+    manifest_meta = runner.metadata(
+        target,
+        diagnostics=icn_diags,
+        out=out,
+        data_shape=df.shape,
+        result_shape=out.shape,
+    )
+    _save_table(out.reset_index(), Path(cfg["out_path"]), metadata=manifest_meta)
+    click.echo(f"[do-all:chronos] wrote {cfg['out_path']}")
+    if cfg.get("run_path"):
+        arc = make_run(
+            result=out,
+            model=est,
+            df_prep=df,
+            df=df,
+            kind="do_all",
+            config={**cfg, "engine": "chronos", "backend": "chronos", "chronos_mode": method},
+            seed=seed,
+            extra={"chronos_run_spec": manifest_meta.get("chronos_run_spec")},
+        )
+        paths = save_run(arc, cfg["run_path"])
+        click.echo(f"[do-all:chronos] archived run → {paths['artifact']}")
+
+
+def _register_chronos(builder: CommandBuilder) -> None:
+    click = builder.click
 
     @builder.command(
         "finetune",
@@ -417,7 +423,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "icn-decompose",
+        "decompose",
         "--target~ --met-vars~ --date-col",
         OPT_CHRONOS,
         "--estimate:ch=level|paired --groups --attribution:ch=sequential|shapley --n-permutations:int --interactions:flag --include-diagnostics:flag --seed:int --interactions-out:out",
@@ -461,10 +467,6 @@ def _register(builder: CommandBuilder) -> None:
         else:
             _save_table(res.reset_index(), out_p)
             click.echo(f"[icn-decompose] wrote {out_p}")
-
-
-def _register_evaluation(builder: CommandBuilder) -> None:
-    click = builder.click
 
     @builder.command(
         "impute",
@@ -513,6 +515,10 @@ def _register_evaluation(builder: CommandBuilder) -> None:
         out.index.name = "date"
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[impute] filled {int(out['is_imputed'].sum()):,} rows → {cfg['out_path']}")
+
+
+def _register_audit(builder: CommandBuilder) -> None:
+    click = builder.click
 
     @builder.command(
         "backtest",
@@ -633,6 +639,10 @@ def _register_evaluation(builder: CommandBuilder) -> None:
         click.echo(
             f"[calibration] {len(fr)} bins, max |bias|={float(fr['bias'].abs().max()):.3f}\n[calibration] wrote {cfg['out_path']}"
         )
+
+
+def _register_events(builder: CommandBuilder) -> None:
+    click = builder.click
 
     @builder.command(
         "events",

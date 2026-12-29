@@ -24,13 +24,13 @@ from ..analysis.normalise import (
     _world_model_met_cols,
     normalise,
 )
+from ..core._choices import CLI_INTEGRATION_METHODS, DO_ALL_ENGINES
 from ..core.engine import check_options, engine_operation, resolve_engine
 from ..core.exceptions import ConfigError, DataError
 from ..core.specs import CausalMetSchema, EngineSpec, ReferenceClimateSpec
 from ..core.time_align import _ensure_datetime_frame
 from ..foundation.estimator import (
     CHRONOS_BACKEND,
-    CHRONOS_BACKEND_ALIASES,
     is_chronos_backend,
 )
 from ..model.engines import engine_for, non_default_options, resolve_n_samples, run_folds
@@ -57,7 +57,6 @@ log = get_logger(__name__)
 
 __all__ = [
     "CHRONOS_BACKEND",
-    "CHRONOS_BACKEND_ALIASES",
     "SingleConfig",
     "UncConfig",
     "do_all",
@@ -715,11 +714,202 @@ def _check_do_all_config(
     return _cfg
 
 
+def _do_all_shock_ssm(
+    df: pd.DataFrame,
+    target: str | list[str] | None,
+    *,
+    covariates: list[str] | None,
+    variables_resample: list[str] | None,
+    model_config: dict[str, Any] | None,
+    embargo: int | None,
+    seed: int | None,
+    paired: bool | str | None,
+    overrides: Mapping[str, Any],
+    schema: CausalMetSchema | None,
+    climate_spec: ReferenceClimateSpec | None,
+    engine_spec: EngineSpec | None,
+) -> tuple[pd.DataFrame, object, pd.DataFrame]:
+    from ..world_model.shock_ssm import ShockSSMConfig, ShockSSMWorldModel
+
+    if climate_spec is not None or engine_spec is not None:
+        raise ConfigError("engine='shock_ssm' does not support climate_spec or engine_spec.")
+    blocked = (
+        "split_method",
+        "train_fraction",
+        "n_samples",
+        "n_cores",
+        "resample_df",
+        "memory_save",
+        "aggregate",
+        "log_transform",
+        "back_transform",
+        "smearing_factor",
+        "paired_floor",
+        "return_quantiles",
+        "return_mc_se",
+        "stratify_by",
+        "conditional_k",
+        "conditional_on",
+        "resample_pools",
+        "sampling",
+        "block_hours",
+        "cache",
+        "impute",
+        "max_gap",
+        "cross_fit",
+        "cv_folds",
+        "chronos_mode",
+        "normalise_method",
+        "control_variates",
+        "block_mode",
+        "dml_cutoff_days",
+        "dml_n_harmonics",
+        "method",
+        "n_strata",
+        "n_anchors",
+    )
+    if bad := [k for k in blocked if overrides.get(k) is not None]:
+        raise ConfigError(f"engine='shock_ssm' does not support {', '.join(bad)}.")
+    if isinstance(target, list):
+        if len(target) != 1:
+            raise ConfigError("engine='shock_ssm' requires a single target column.")
+        target_name = str(target[0])
+    elif isinstance(target, str) and target.strip():
+        target_name = target
+    else:
+        raise ConfigError("engine='shock_ssm' requires a target column name.")
+    if paired is not None and not isinstance(paired, bool):
+        raise ConfigError("engine='shock_ssm' expects paired to be a boolean.")
+    met_cols: list[str] = list(
+        covariates or variables_resample or (schema.weather if schema is not None else ())
+    )
+    if not met_cols:
+        raise ConfigError("engine='shock_ssm' requires meteorological covariates.")
+    mcfg = dict(model_config or {})
+    allowed = {f.name for f in fields(ShockSSMConfig)}
+    if unknown := sorted(set(mcfg) - allowed):
+        raise ConfigError(f"Unsupported shock_ssm model_config keys: {', '.join(unknown)}.")
+    if embargo is not None:
+        if "embargo" in mcfg and int(mcfg["embargo"]) != int(embargo):
+            raise ConfigError("embargo conflicts with model_config['embargo'].")
+        mcfg["embargo"] = int(embargo)
+    if seed is not None:
+        if "seed" in mcfg and int(mcfg["seed"]) != int(seed):
+            raise ConfigError("seed conflicts with model_config['seed'].")
+        mcfg["seed"] = int(seed)
+    ssm_cfg = ShockSSMConfig(**mcfg)
+    res = (
+        ShockSSMWorldModel(ssm_cfg)
+        .fit(df, target_name, met_cols)
+        .normalise(paired=True if paired is None else bool(paired))
+    )
+    log.info("do_all finished (shock_ssm): %d timestamps, %d events", len(res.df), len(res.events))
+    return res.df, res, df
+
+
+def _do_all_iv(
+    df: pd.DataFrame,
+    target: str | list[str] | None,
+    *,
+    model_config: dict[str, Any] | None,
+    cv_folds: int | None,
+    embargo: int | None,
+    overrides: Mapping[str, Any],
+    schema: CausalMetSchema | None,
+    climate_spec: ReferenceClimateSpec | None,
+    engine_spec: EngineSpec | None,
+) -> tuple[pd.DataFrame, object, pd.DataFrame]:
+    from ..analysis.feedback import normalise_exogenous_iv
+
+    if climate_spec is not None or engine_spec is not None:
+        raise ConfigError("engine='iv' does not support climate_spec or engine_spec.")
+    blocked = (
+        "covariates",
+        "variables_resample",
+        "split_method",
+        "train_fraction",
+        "n_samples",
+        "n_cores",
+        "resample_df",
+        "memory_save",
+        "aggregate",
+        "log_transform",
+        "back_transform",
+        "smearing_factor",
+        "paired",
+        "paired_floor",
+        "return_quantiles",
+        "return_mc_se",
+        "stratify_by",
+        "conditional_k",
+        "conditional_on",
+        "resample_pools",
+        "sampling",
+        "block_hours",
+        "cache",
+        "impute",
+        "max_gap",
+        "cross_fit",
+        "chronos_mode",
+        "normalise_method",
+        "control_variates",
+        "block_mode",
+        "dml_cutoff_days",
+        "dml_n_harmonics",
+        "method",
+        "n_strata",
+        "n_anchors",
+    )
+    if bad := [k for k in blocked if overrides.get(k) is not None]:
+        raise ConfigError(f"engine='iv' does not support {', '.join(bad)}.")
+    if isinstance(target, list):
+        if len(target) != 1:
+            raise ConfigError("engine='iv' requires a single target column.")
+        target_name = str(target[0])
+    elif isinstance(target, str) and target.strip():
+        target_name = target
+    else:
+        raise ConfigError("engine='iv' requires a target column name.")
+    mcfg = dict(model_config or {})
+    allowed = {"mode", "synoptic", "feedback_vars"}
+    if unknown := sorted(set(mcfg) - allowed):
+        raise ConfigError(f"Unsupported iv model_config keys: {', '.join(unknown)}.")
+    syn = mcfg.get("synoptic")
+    fb = mcfg.get("feedback_vars")
+    if bool(syn) != bool(fb):
+        raise ConfigError("Supply both 'synoptic' and 'feedback_vars' in model_config for iv.")
+    if syn and fb:
+        if schema is not None:
+            raise ConfigError(
+                "Pass either schema or model_config['synoptic'/'feedback_vars'], not both."
+            )
+        schema = CausalMetSchema(
+            exogenous_synoptic=tuple(str(c) for c in syn),
+            feedback_prone=tuple(str(c) for c in fb),
+        )
+    mode = str(mcfg.get("mode") or "2sls")
+    res = normalise_exogenous_iv(
+        df,
+        target=target_name,
+        schema=schema,
+        mode=cast(Any, mode),
+        n_splits=5 if cv_folds is None else int(cv_folds),
+        embargo=0 if embargo is None else int(embargo),
+    )
+    log.info(
+        "do_all finished (iv): %d timestamps, identified=%s", len(res.df), res.point_identified
+    )
+    return res.df, res, df
+
+
 def do_all(
     df: pd.DataFrame,
     target: str | list[str] | None = None,
     *,
     config: SingleConfig | None = None,
+    engine: str | None = None,
+    tree_backend: str | None = None,
+    integration: str | None = None,
     backend: str | None = None,
     covariates: list[str] | None = None,
     variables_resample: list[str] | None = None,
@@ -766,7 +956,16 @@ def do_all(
     engine_spec: EngineSpec | None = None,
     **kwargs: Any,
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
-    """Run the standard single-call pipeline: prepare -> train -> normalise.
+    """Run the unified single-call pipeline: prepare -> fit/intervene -> normalise.
+
+    Use the three orthogonal v1.0 controls:
+
+    * ``engine``: ``"tree"``, ``"crossfit"``, ``"dml"``, ``"world_model"``, ``"chronos"``,
+      ``"shock_ssm"``, or ``"iv"`` (with ``tree_backend="lightgbm"`` or ``"flaml"`` for
+      tree-based engines).
+    * ``integration``: ``"auto"``, ``"exact"``, ``"fast"``, or ``"mc"``.
+    * ``climate_spec``: ``ReferenceClimateSpec`` (record, static, shifting, or dual climate
+      penalty).
 
     The first frame returned holds ``normalised``, the model's level with the weather
     averaged out, and ``paired``, that level with each hour's own residual put back. Read a
@@ -774,16 +973,158 @@ def do_all(
     sudden change only as far as its time features let it, and under ``cross_fit`` it never
     saw the held-out block at all, so ``normalised`` understates the change.
     ``paired=False`` leaves the column out.
-
-    The optional schema, climate_spec and engine_spec declare predictor roles,
-    reference weather and engine settings independently. Supplied legacy
-    settings must agree. Unsupported combinations raise ConfigError before
-    inference. With shifting or dual climate references, only eligible
-    chronological holdout rows are returned. The level refers to the
-    shifting pool and dual trend summaries are in the frame attributes.
     """
     if target is None and config is None:
         raise ValueError("`target` must be provided either directly or via config.")
+    if integration is not None:
+        integ = str(integration).strip().lower()
+        if integ not in CLI_INTEGRATION_METHODS:
+            raise ConfigError(
+                f"`integration` must be one of {', '.join(CLI_INTEGRATION_METHODS)}, got {integration!r}."
+            )
+        if method is not None and str(method).strip().lower() != integ:
+            raise ConfigError("`integration` conflicts with `method`.")
+        method = integ
+    if tree_backend is not None:
+        if engine is not None and str(engine).strip().lower() not in ("tree", "crossfit", "dml"):
+            raise ConfigError(
+                f"`tree_backend` is only valid for tree, crossfit, or dml engines, not {engine!r}."
+            )
+        if backend is not None and backend != tree_backend:
+            raise ConfigError("`tree_backend` conflicts with `backend`.")
+        backend = tree_backend
+    if engine is not None:
+        eng = str(engine).strip().lower()
+        if eng not in DO_ALL_ENGINES:
+            raise ConfigError(
+                f"Unknown `engine` {engine!r}. Choose from {', '.join(DO_ALL_ENGINES)}."
+            )
+        loc_pre = locals()
+        overrides_pre = {f.name: loc_pre[f.name] for f in fields(SingleConfig) if f.name in loc_pre}
+        if eng == "shock_ssm":
+            if config is not None or kwargs:
+                raise ConfigError(
+                    "engine='shock_ssm' does not accept SingleConfig or extra kwargs."
+                )
+            if backend is not None and backend != "shock_ssm":
+                raise ConfigError("`backend` conflicts with engine='shock_ssm'.")
+            return _do_all_shock_ssm(
+                df,
+                target,
+                covariates=covariates,
+                variables_resample=variables_resample,
+                model_config=model_config,
+                embargo=embargo,
+                seed=seed,
+                paired=paired,
+                overrides=overrides_pre,
+                schema=schema,
+                climate_spec=climate_spec,
+                engine_spec=engine_spec,
+            )
+        if eng == "iv":
+            if config is not None or kwargs:
+                raise ConfigError("engine='iv' does not accept SingleConfig or extra kwargs.")
+            if backend is not None and backend not in ("iv", "exogenous_iv"):
+                raise ConfigError("`backend` conflicts with engine='iv'.")
+            return _do_all_iv(
+                df,
+                target,
+                model_config=model_config,
+                cv_folds=cv_folds,
+                embargo=embargo,
+                overrides=overrides_pre,
+                schema=schema,
+                climate_spec=climate_spec,
+                engine_spec=engine_spec,
+            )
+        if eng == "tree":
+            if (
+                normalise_method == "dml"
+                or cross_fit is True
+                or (config is not None and (config.normalise_method == "dml" or config.cross_fit))
+            ):
+                raise ConfigError(
+                    "engine='tree' conflicts with cross_fit=True or normalise_method='dml'."
+                )
+            eff_be = (
+                backend if backend is not None else (config.backend if config is not None else None)
+            )
+            if eff_be is not None and engine_for(eff_be).name != "tree":
+                raise ConfigError(f"backend={eff_be!r} conflicts with engine='tree'.")
+            if backend is None and config is None and engine_spec is None:
+                backend = "lightgbm"
+            normalise_method = "standard"
+            cross_fit = False
+        elif eng == "crossfit":
+            if (
+                normalise_method == "dml"
+                or cross_fit is False
+                or (config is not None and config.normalise_method == "dml")
+            ):
+                raise ConfigError(
+                    "engine='crossfit' conflicts with cross_fit=False or normalise_method='dml'."
+                )
+            eff_be = (
+                backend if backend is not None else (config.backend if config is not None else None)
+            )
+            if eff_be is not None and engine_for(eff_be).name != "tree":
+                raise ConfigError(f"backend={eff_be!r} conflicts with engine='crossfit'.")
+            if backend is None and config is None and engine_spec is None:
+                backend = "lightgbm"
+            normalise_method = "standard"
+            cross_fit = True
+        elif eng == "dml":
+            if (
+                normalise_method == "standard"
+                or cross_fit is True
+                or (config is not None and config.cross_fit)
+            ):
+                raise ConfigError(
+                    "engine='dml' conflicts with cross_fit=True or normalise_method='standard'."
+                )
+            eff_be = (
+                backend if backend is not None else (config.backend if config is not None else None)
+            )
+            if eff_be is not None and engine_for(eff_be).name != "tree":
+                raise ConfigError(f"backend={eff_be!r} conflicts with engine='dml'.")
+            if backend is None and config is None and engine_spec is None:
+                backend = "lightgbm"
+            normalise_method = "dml"
+            cross_fit = False
+        elif eng == "world_model":
+            if normalise_method == "dml" or (
+                config is not None and config.normalise_method == "dml"
+            ):
+                raise ConfigError("engine='world_model' conflicts with normalise_method='dml'.")
+            eff_be = (
+                backend if backend is not None else (config.backend if config is not None else None)
+            )
+            if eff_be is not None and eff_be != "world_model":
+                raise ConfigError(f"backend={eff_be!r} conflicts with engine='world_model'.")
+            backend = "world_model"
+        elif eng == "chronos":
+            if (
+                normalise_method == "dml"
+                or cross_fit is True
+                or (config is not None and (config.normalise_method == "dml" or config.cross_fit))
+            ):
+                raise ConfigError(
+                    "engine='chronos' conflicts with cross_fit=True or normalise_method='dml'."
+                )
+            eff_be = (
+                backend if backend is not None else (config.backend if config is not None else None)
+            )
+            if eff_be is not None and eff_be != "chronos":
+                raise ConfigError(f"backend={eff_be!r} conflicts with engine='chronos'.")
+            backend = "chronos"
+            if (
+                chronos_mode is None
+                and (config is None or config.chronos_mode is None)
+                and not (model_config and "method" in model_config)
+                and engine_spec is None
+            ):
+                chronos_mode = "icn"
     loc = locals()
     overrides = {f.name: loc[f.name] for f in fields(SingleConfig) if f.name in loc}
     using_specs = schema is not None or climate_spec is not None or engine_spec is not None
@@ -803,14 +1144,14 @@ def do_all(
         _cfg.target,
         _cfg.n_samples,
     )
-    engine = engine_for(_cfg.backend)
-    if engine.name == "icn":
+    resolved_engine = engine_for(_cfg.backend)
+    if resolved_engine.name == "icn":
         if using_specs:
             return _do_all_zero_shot(df, _cfg, strict=True)
         return _do_all_zero_shot(df, _cfg)
     if _cfg.covariates is None:
         raise ValueError("covariates must be provided")
-    if engine.name == "world_model":
+    if resolved_engine.name == "world_model":
         if _cfg.normalise_method == "dml":
             raise ConfigError(
                 "`normalise_method='dml'` trains its own regression backend; backend='world_model' normalises with the world model itself."
@@ -823,7 +1164,7 @@ def do_all(
             or (not _cfg.cross_fit and _cfg.embargo not in (None, 0))
         )
         return _world_pipeline(df, _cfg, split_requested=split_requested)
-    if engine.name != "tree":
+    if resolved_engine.name != "tree":
         raise ConfigError(f"Unsupported regression backend {_cfg.backend!r} for do_all.")
     if _cfg.normalise_method == "dml":
         return _do_all_dml(df, _cfg)
@@ -848,7 +1189,7 @@ def do_all(
     df_prep, model = _fit_single(df, _cfg)
     if climate_spec is not None and climate_spec.shifting_window_years is not None:
         out = _spec_bridge.moving_frame(
-            engine, df_prep, model, _cfg, climate_spec, paired=_paired_option(_cfg)
+            resolved_engine, df_prep, model, _cfg, climate_spec, paired=_paired_option(_cfg)
         )
         return out, model, df_prep
     out = _normalise_single(df_prep, model, _cfg)

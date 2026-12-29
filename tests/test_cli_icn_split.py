@@ -27,71 +27,94 @@ def test_cli_alias_and_command_order():
 
     assert alias is cli
     group = alias._build_cli()
-    expected = [
-        "inspect-run",
-        "autopilot",
-        "lab",
-        "monitor",
-        "verify-capsule",
+    expected_top = [
         "do-all",
         "train",
         "normalise",
-        "decompose",
-        "deweather",
-        "finetune",
-        "icn-decompose",
-        "shapley-interactions",
-        "benchmark",
-        "world-benchmark",
-        "screen-aq",
-        "lag",
-        "figure",
-        "invert-footprints",
-        "invert-source",
-        "cluster-trajectories",
-        "footprint-matrix",
-        "normalise-ox",
-        "normalise-regime",
-        "normalise-path",
-        "normalise-tracer",
-        "audit-mediation",
-        "calibrate-met",
-        "fuse-blh",
-        "simex-deweather",
-        "audit-eiv",
-        "impute",
-        "backtest",
-        "calibration",
-        "events",
-        "met-features",
-        "world-model",
-        "world-rollout",
-        "trend",
-        "trend-breaks",
-        "diagnose",
-        "rolling",
-        "pdp",
-        "chronos-pdp",
-        "chronos-attention",
-        "embed-sites",
-        "uncertainty",
+        "analyse",
+        "audit",
+        "physics",
         "scm",
-        "select-donors",
-        "scm-donut",
-        "honest-did",
-        "scm-staggered",
-        "scm-screen",
-        "prepare-panel",
-        "cv",
+        "transport",
+        "chronos",
+        "lab",
+        "figure",
         "report",
         "info",
     ]
-    assert list(group.commands) == expected
+    assert list(group.commands) == expected_top
+    expected_subgroups = {
+        "analyse": [
+            "decompose",
+            "shapley",
+            "trend",
+            "trend-breaks",
+            "rolling",
+            "events",
+            "tails",
+            "pdp",
+            "uncertainty",
+        ],
+        "audit": [
+            "diagnose",
+            "mediation",
+            "eiv",
+            "feedback",
+            "screen",
+            "lag",
+            "cv",
+            "backtest",
+            "calibration",
+        ],
+        "physics": [
+            "ox",
+            "regime",
+            "path",
+            "tracer",
+            "calibrate-met",
+            "fuse-blh",
+            "simex",
+            "features",
+            "rollout",
+        ],
+        "scm": [
+            "run",
+            "select-donors",
+            "donut",
+            "honest-did",
+            "staggered",
+            "screen",
+            "prepare-panel",
+        ],
+        "transport": ["invert-multisite", "invert", "cluster", "footprint"],
+        "chronos": ["finetune", "decompose", "impute", "pdp", "attention", "embed-sites"],
+        "lab": [
+            "inspect-run",
+            "autopilot",
+            "study",
+            "monitor",
+            "verify-capsule",
+            "benchmark",
+            "world-benchmark",
+        ],
+    }
     runner = CliRunner()
-    for name in expected:
+    for name in expected_top:
         result = runner.invoke(group, [name, "--help"], prog_name="normet")
         assert result.exit_code == 0, (name, result.exception)
         assert f"normet {name} " in result.output
+    for grp_name, subs in expected_subgroups.items():
+        subgrp = group.commands[grp_name]
+        assert list(subgrp.commands) == subs
+        for sub in subs:
+            result = runner.invoke(group, [grp_name, sub, "--help"], prog_name="normet")
+            assert result.exit_code == 0, (grp_name, sub, result.exception)
+            assert f"normet {grp_name} {sub} " in result.output
+    # Removed legacy flat commands fail cleanly.
+    for removed in ("deweather", "world-model", "shock-ssm", "normalise-iv", "climate-penalty"):
+        assert removed not in group.commands
+        res = runner.invoke(group, [removed, "--help"], prog_name="normet")
+        assert res.exit_code != 0
 
 
 def test_icn_facade_exports():

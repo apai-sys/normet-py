@@ -287,7 +287,9 @@ def extract_diagnostic_signals(
             and run.df_prep is not None
             and "set" in run.df_prep
             and "value" in run.df_prep
-            and cfg.get("backend") not in ("world_model", "chronos", "chronos-2", "chronos-3")
+            and cfg.get("backend") not in ("world_model", "chronos", "shock_ssm", "iv")
+            and cfg.get("engine")
+            not in ("world_model", "chronos", "shock_ssm", "iv", "crossfit", "dml")
             and not cfg.get("cross_fit")
             and cfg.get("normalise_method") != "dml"
             and (run.df_prep["set"] == "testing").any()

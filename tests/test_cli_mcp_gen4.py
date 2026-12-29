@@ -71,13 +71,14 @@ def test_cli_audit_feedback_and_normalise_iv(tmp_path: Path) -> None:
     cli = _build_cli()
     inp = _coupled_csv(tmp_path / "coupled.csv")
 
-    # 1. audit-feedback (text + JSON)
+    # 1. audit feedback (text + JSON)
     txt_out = tmp_path / "fb_audit.txt"
     json_out = tmp_path / "fb_audit.json"
     r1 = runner.invoke(
         cli,
         [
-            "audit-feedback",
+            "audit",
+            "feedback",
             str(inp),
             "--target",
             "PM25",
@@ -101,7 +102,8 @@ def test_cli_audit_feedback_and_normalise_iv(tmp_path: Path) -> None:
     r_bad = runner.invoke(
         cli,
         [
-            "audit-feedback",
+            "audit",
+            "feedback",
             str(inp),
             "--target",
             "PM25",
@@ -113,17 +115,19 @@ def test_cli_audit_feedback_and_normalise_iv(tmp_path: Path) -> None:
     )
     assert r_bad.exit_code != 0
 
-    # 2. normalise-iv (valid over-ID)
+    # 2. do-all --engine iv (valid over-ID)
     iv_csv = tmp_path / "iv.csv"
     iv_json = tmp_path / "iv_summary.json"
     r2 = runner.invoke(
         cli,
         [
-            "normalise-iv",
+            "do-all",
             str(inp),
+            "--engine",
+            "iv",
             "--target",
             "PM25",
-            "--mode",
+            "--iv-mode",
             "control_function",
             "--out",
             str(iv_csv),
@@ -139,14 +143,16 @@ def test_cli_audit_feedback_and_normalise_iv(tmp_path: Path) -> None:
         pd.read_csv(iv_csv).columns
     )
 
-    # 3. normalise-iv refuses exclusion-violated synoptic advection.
+    # 3. do-all --engine iv refuses exclusion-violated synoptic advection.
     adv_inp = _coupled_csv(tmp_path / "adv.csv", n=1800, with_advection=True)
     adv_json = tmp_path / "adv_summary.json"
     r3 = runner.invoke(
         cli,
         [
-            "normalise-iv",
+            "do-all",
             str(adv_inp),
+            "--engine",
+            "iv",
             "--target",
             "PM25",
             "--out",
@@ -166,7 +172,7 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     runner = CliRunner()
     cli = _build_cli()
 
-    # 1. climate-penalty end-to-end
+    # 1. do-all --climate dual_penalty end-to-end
     clim_in = _climate_monthly_csv(tmp_path / "climate.csv")
     clim_out = tmp_path / "climate_penalty.csv"
     trends_out = tmp_path / "climate_trends.csv"
@@ -174,8 +180,14 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     r1 = runner.invoke(
         cli,
         [
-            "climate-penalty",
+            "do-all",
             str(clim_in),
+            "--engine",
+            "tree",
+            "--tree-backend",
+            "lightgbm",
+            "--climate",
+            "dual_penalty",
             "--target",
             "value",
             "--covariates",
@@ -188,8 +200,6 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
             "2000-12-31",
             "--shifting-years",
             "1",
-            "--backend",
-            "lightgbm",
             "--n-samples",
             "12",
             "--sampling",
@@ -214,7 +224,7 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     cp_json = json.loads(summary_out.read_text(encoding="utf-8"))
     assert cp_json["n_months"] == 12
 
-    # 2. tail-extremes on wide CSV from real MY1 (with 63 missing hours!)
+    # 2. analyse tails on wide CSV from real MY1 (with 63 missing hours!)
     my1 = nm.datasets.load_my1()
     draws_csv = tmp_path / "my1_draws.csv"
     pd.DataFrame(
@@ -230,7 +240,8 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     r2 = runner.invoke(
         cli,
         [
-            "tail-extremes",
+            "analyse",
+            "tails",
             str(draws_csv),
             "--threshold",
             "WHO2021",
@@ -248,14 +259,15 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     assert tj["metadata"]["n_days_retained"] == 242
     assert tj["metadata"]["n_days_dropped_incomplete"] == 2
 
-    # 3. tail-extremes on NPZ archive (strict allow_pickle=False datetime64 dates)
+    # 3. analyse tails on NPZ archive (strict allow_pickle=False datetime64 dates)
     days = pd.date_range("2022-01-01", periods=10, freq="D")
     npz_path = tmp_path / "draws.npz"
     np.savez(npz_path, draws=np.full((4, 10), 20.0), dates=days.to_numpy())
     r3 = runner.invoke(
         cli,
         [
-            "tail-extremes",
+            "analyse",
+            "tails",
             str(npz_path),
             "--threshold",
             "15",
@@ -267,7 +279,7 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     )
     assert r3.exit_code == 0, r3.output
 
-    # 4. tail-extremes on a saved .joblib run archive from do_all (preserving variables_resample)
+    # 4. analyse tails on a saved .joblib run archive from do_all (preserving variables_resample)
     df_run = pd.read_csv(clim_in)
     out_r, model_r, prep_r = nm.do_all(
         df_run,
@@ -299,7 +311,8 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     r4 = runner.invoke(
         cli,
         [
-            "tail-extremes",
+            "analyse",
+            "tails",
             str(run_art),
             "--threshold",
             "WHO2021",
@@ -325,7 +338,7 @@ def test_cli_climate_penalty_and_tail_extremes(tmp_path: Path) -> None:
     )["artifact"]
     r_bad_run = runner.invoke(
         cli,
-        ["tail-extremes", str(bad_art), "--threshold", "25", "--out", str(tmp_path / "bad.csv")],
+        ["analyse", "tails", str(bad_art), "--threshold", "25", "--out", str(tmp_path / "bad.csv")],
     )
     assert r_bad_run.exit_code != 0 and "single fitted tree model" in r_bad_run.output
 
@@ -342,11 +355,13 @@ def test_cli_shock_ssm_gam_tree_and_no_gaps(tmp_path: Path) -> None:
     r1 = runner.invoke(
         cli,
         [
-            "shock-ssm",
+            "do-all",
             str(inp),
+            "--engine",
+            "shock_ssm",
             "--target",
             "NO2",
-            "--met",
+            "--covariates",
             "ws,temp",
             "--met-head",
             "tree",
@@ -376,11 +391,13 @@ def test_cli_shock_ssm_gam_tree_and_no_gaps(tmp_path: Path) -> None:
     r_strict = runner.invoke(
         cli,
         [
-            "shock-ssm",
+            "do-all",
             str(inp),
+            "--engine",
+            "shock_ssm",
             "--target",
             "NO2",
-            "--met",
+            "--covariates",
             "ws,temp",
             "--no-gaps",
             "--out",
@@ -462,13 +479,25 @@ def test_mcp_tools_sync_async_and_path_sandbox(
         "PM25", ["blh"], data=str(coupled_in), met_head="tree", allow_gaps=False, paired=False
     )
     assert [k for k, _ in captured] == ["normalise_iv", "climate_penalty", "shock_ssm"]
-    assert captured[0][1][0] == "normalise-iv" and "--mode" in captured[0][1]
-    assert captured[1][1][0] == "climate-penalty" and "--static-start" in captured[1][1]
     assert (
-        captured[2][1][0] == "shock-ssm"
+        captured[0][1][0] == "do-all"
+        and "--engine" in captured[0][1]
+        and "iv" in captured[0][1]
+        and "--iv-mode" in captured[0][1]
+    )
+    assert (
+        captured[1][1][0] == "do-all"
+        and "--climate" in captured[1][1]
+        and "dual_penalty" in captured[1][1]
+        and "--static-start" in captured[1][1]
+    )
+    assert (
+        captured[2][1][0] == "do-all"
+        and "--engine" in captured[2][1]
+        and "shock_ssm" in captured[2][1]
         and "--met-head" in captured[2][1]
         and "--no-gaps" in captured[2][1]
-        and "--unpaired" in captured[2][1]
+        and "--no-paired" in captured[2][1]
     )
 
     # 4. Live MCP server registration and invocation (if mcp SDK installed).

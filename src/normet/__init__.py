@@ -587,7 +587,7 @@ _register_engine(
     {"standard": _tree_engine, "flaml": _tree_engine, "lightgbm": lambda: _tree_engine("lightgbm")},
 )
 _register_engine("dml", _dml_engine, {"crossfit": lambda: _dml_engine(True)})
-_register_engine("icn", _icn_engine, ("chronos", "chronos-2", "chronos-3"))
+_register_engine("icn", _icn_engine, ("chronos",))
 _register_engine("world_model", _world_engine)
 
 

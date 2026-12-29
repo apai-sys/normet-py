@@ -25,7 +25,7 @@ from ._common import (
 from .cmd_foundation import _load_chronos, _prep_chronos
 
 
-def _register(builder: CommandBuilder) -> None:
+def _register_analyse(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
@@ -59,9 +59,45 @@ def _register(builder: CommandBuilder) -> None:
         _save_table(fr, Path(opts["out_path"]))
         click.echo(f"[{kind}] wrote {opts['out_path']}")
 
-    # ---- chronos-pdp, chronos-attention, embed-sites, uncertainty ----
     @builder.command(
-        "chronos-pdp",
+        "uncertainty", "--covariates --n-models:int --n-samples:int --seed:int", OPT_OUT, arg="run"
+    )
+    def uncertainty_cmd(run: Path, **opts: Any) -> None:
+        from ... import decompose_uncertainty
+        from ...utils.provenance import load_run
+        from ...world_model.latent_wm import SeparableWorldModel
+
+        loaded = load_run(run)
+        if loaded.df_prep is None:
+            raise click.UsageError("this run archive holds no prepared table")
+        if isinstance(loaded.model, SeparableWorldModel):
+            raise click.UsageError(
+                "uncertainty trains an ensemble of tree models, and this run holds a world model"
+            )
+        raw = (
+            opts.get("covariates")
+            or dict(loaded.metadata.get("config") or {}).get("covariates")
+            or []
+        )
+        if not (covs := [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)):
+            raise click.UsageError("the run records no covariates; pass --covariates")
+        res = decompose_uncertainty(
+            loaded.df_prep,
+            "value" if "value" in loaded.df_prep.columns else "observed",
+            covariates=covs,
+            n_models=opts.get("n_models") or 10,
+            n_samples=opts.get("n_samples") or 300,
+            seed=opts.get("seed") or _SEED,
+        )
+        _save_table(res.summary(), Path(opts["out_path"]))
+        click.echo(f"[uncertainty] wrote {opts['out_path']}")
+
+
+def _register_chronos(builder: CommandBuilder) -> None:
+    click = builder.click
+
+    @builder.command(
+        "pdp",
         "--target~ --met-vars --date-col --vars@var_list --grid-points:int --n-anchors:int --quantile-range --horizon:int --quantiles --past-only --device --model-path:ex --context-length:int --prediction-length:int",
         OPT_OUT_CFG,
     )
@@ -102,7 +138,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "chronos-attention",
+        "attention",
         "--target~ --anchor --met-vars --date-col --horizon:int --past-only --layers --device --model-name --model-path:ex --context-length:int --prediction-length:int --out@out_path!:dir",
         OPT_CFG,
     )
@@ -331,36 +367,3 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(
             f"[embed-sites] {len(sites)} sites x {mat.shape[1]} dims, context {ctx_len}, K {lo}-{hi} -> {out_dir}"
         )
-
-    @builder.command(
-        "uncertainty", "--covariates --n-models:int --n-samples:int --seed:int", OPT_OUT, arg="run"
-    )
-    def uncertainty_cmd(run: Path, **opts: Any) -> None:
-        from ... import decompose_uncertainty
-        from ...utils.provenance import load_run
-        from ...world_model.latent_wm import SeparableWorldModel
-
-        loaded = load_run(run)
-        if loaded.df_prep is None:
-            raise click.UsageError("this run archive holds no prepared table")
-        if isinstance(loaded.model, SeparableWorldModel):
-            raise click.UsageError(
-                "uncertainty trains an ensemble of tree models, and this run holds a world model"
-            )
-        raw = (
-            opts.get("covariates")
-            or dict(loaded.metadata.get("config") or {}).get("covariates")
-            or []
-        )
-        if not (covs := [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)):
-            raise click.UsageError("the run records no covariates; pass --covariates")
-        res = decompose_uncertainty(
-            loaded.df_prep,
-            "value" if "value" in loaded.df_prep.columns else "observed",
-            covariates=covs,
-            n_models=opts.get("n_models") or 10,
-            n_samples=opts.get("n_samples") or 300,
-            seed=opts.get("seed") or _SEED,
-        )
-        _save_table(res.summary(), Path(opts["out_path"]))
-        click.echo(f"[uncertainty] wrote {opts['out_path']}")

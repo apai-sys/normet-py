@@ -473,7 +473,7 @@ class ICNEngineSpec(EngineSpec):
         super().__post_init__()
         if self.model_config and ({"estimator", "pipeline"} & self.model_config.keys()):
             raise ConfigError("Pass live estimator and pipeline via the runtime model_config.")
-        if self.backend not in ("icn", "chronos", "chronos-2", "chronos-3"):
+        if self.backend not in ("icn", "chronos"):
             raise ConfigError(f"Invalid ICN backend {self.backend!r}.")
         if self.chronos_mode not in ("icn", "deweather"):
             raise ConfigError("Invalid chronos_mode.")

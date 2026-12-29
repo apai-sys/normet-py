@@ -5,11 +5,17 @@ from __future__ import annotations
 import io
 import json
 import os
+from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
 
-from normet.core._choices import INTEGRATION_METHODS, SPLIT_METHODS
+from normet.core._choices import (
+    CLI_INTEGRATION_METHODS,
+    CLIMATE_MODES,
+    DO_ALL_ENGINES,
+    SPLIT_METHODS,
+)
 from normet.viz import style as S
 
 from . import readings
@@ -291,7 +297,7 @@ class Tools:
     def _start_cli(
         self,
         kind: str,
-        cmd: str,
+        cmd: str | Sequence[str],
         *,
         data: str | None = None,
         example: str | None = None,
@@ -302,7 +308,7 @@ class Tools:
         label: str = "",
         **opts: Any,
     ) -> str:
-        argv = [cmd]
+        argv = [cmd] if isinstance(cmd, str) else list(cmd)
         if src is not None:
             argv.append(src)
         elif data is not None or example is not None:
@@ -348,7 +354,7 @@ class Tools:
         source = self.path(self._source(data, example))
         return self._start_cli(
             "autopilot",
-            "autopilot",
+            ("lab", "autopilot"),
             src=source,
             target=target,
             covariates=covariates,
@@ -406,7 +412,7 @@ class Tools:
         out = self._lab_path(output_dir) if output_dir is not None else "."
         return self._start_cli(
             "lab",
-            "lab",
+            ("lab", "study"),
             src=source,
             question=question,
             target=target,
@@ -525,39 +531,59 @@ class Tools:
     def start_do_all(
         self,
         target: str,
-        covariates: list[str],
+        covariates: list[str] | None = None,
         data: str | None = None,
         example: str | None = None,
+        engine: str = "tree",
+        tree_backend: str | None = None,
+        integration: str | None = None,
+        climate: str | None = None,
         resample_vars: list[str] | None = None,
-        backend: str | None = None,
         n_samples: int | None = None,
         split_method: str | None = None,
         train_fraction: float | None = None,
-        normalise_method: str | None = None,
-        method: str | None = None,
         n_strata: int | None = None,
         control_variates: bool = False,
         block_mode: str | None = None,
         block_hours: int | None = None,
         dml_cutoff_days: float | None = None,
+        static_start: str | None = None,
+        static_end: str | None = None,
+        shifting_years: int | None = None,
+        stratify_by: list[str] | None = None,
         seed: int | None = None,
         label: str = "",
         n_anchors: int | None = None,
         paired: bool | None = None,
-        cross_fit: bool | None = None,
         cv_folds: int | None = None,
         embargo: int | None = None,
         resample_data: str | None = None,
     ) -> str:
-        """Train a model of *target* on *covariates* and normalise it (``normet do-all``)."""
-        if not covariates:
-            raise ValueError("give the covariates (predictor columns) to train on")
-        if normalise_method not in (None, "standard", "dml"):
-            raise ValueError("normalise_method is 'standard' or 'dml'")
+        """Unified meteorological normalisation (``normet do-all``)."""
+        if engine not in DO_ALL_ENGINES:
+            raise ValueError(f"engine must be one of {', '.join(DO_ALL_ENGINES)}")
+        if engine == "iv" and covariates:
+            raise ValueError("covariates do not apply to engine='iv'")
+        if engine != "iv" and not covariates:
+            raise ValueError("give the covariates (predictor columns) to condition on")
+        if tree_backend is not None and engine not in ("tree", "crossfit", "dml"):
+            raise ValueError("tree_backend only applies to engine='tree', 'crossfit', or 'dml'")
         if split_method is not None and split_method not in SPLIT_METHODS:
             raise ValueError(f"split_method must be in {SPLIT_METHODS}")
-        if method is not None and method not in INTEGRATION_METHODS:
-            raise ValueError("method is 'auto', 'fast', 'quantized', 'exact', or 'mc'")
+        if integration is not None:
+            if integration not in CLI_INTEGRATION_METHODS:
+                raise ValueError("integration is 'auto', 'exact', 'fast', or 'mc'")
+            if engine not in ("tree", "crossfit", "dml", "world_model"):
+                raise ValueError(f"integration does not apply to engine={engine!r}")
+        if climate is not None:
+            if climate not in CLIMATE_MODES:
+                raise ValueError(f"climate must be one of {', '.join(CLIMATE_MODES)}")
+            if climate == "record" and resample_data is not None:
+                raise ValueError("climate='record' conflicts with resample_data")
+            if climate in ("shifting", "dual_penalty") and engine != "tree":
+                raise ValueError(f"climate={climate!r} requires engine='tree'")
+            if climate == "dual_penalty" and not (static_start and static_end):
+                raise ValueError("climate='dual_penalty' requires static_start and static_end")
         if n_strata is not None and int(n_strata) < 2:
             raise ValueError("n_strata must be >= 2")
         if n_anchors is not None and n_anchors < 0:
@@ -566,12 +592,20 @@ class Tools:
             raise ValueError("embargo must be >= 0")
         if cv_folds is not None and cv_folds < 2:
             raise ValueError("cv_folds must be >= 2")
-        if cross_fit and normalise_method == "dml":
-            raise ValueError("dml already uses cross-fitting")
         if block_mode not in (None, "independent", "markov"):
             raise ValueError("block_mode is 'independent' or 'markov'")
         if block_mode == "markov" and (block_hours is None or int(block_hours) <= 1):
             raise ValueError("block_mode='markov' needs block_hours > 1")
+        tail = ["--out", _OUTPUTS["do_all"]]
+        if engine not in ("shock_ssm", "iv"):
+            tail += ["--run-path", "run"]
+        if climate == "dual_penalty":
+            tail += [
+                "--trends-out",
+                "climate_trends.csv",
+                "--summary",
+                "climate_penalty_summary.json",
+            ]
         return self._start_cli(
             "do_all",
             "do-all",
@@ -581,22 +615,26 @@ class Tools:
             flags=(
                 (control_variates, "--control-variates"),
                 (paired is not None, "--paired" if paired else "--no-paired"),
-                (cross_fit is not None, "--cross-fit" if cross_fit else "--no-cross-fit"),
             ),
             resample_data=self.path(resample_data) if resample_data else None,
+            engine=engine,
+            tree_backend=tree_backend,
+            integration=integration,
+            climate=climate,
             n_anchors=n_anchors,
             cv_folds=cv_folds,
             embargo=embargo,
-            tail=["--out", _OUTPUTS["do_all"], "--run-path", "run"],
+            static_start=static_start,
+            static_end=static_end,
+            shifting_years=shifting_years,
+            stratify_by=stratify_by,
+            tail=tail,
             target=target,
             covariates=covariates,
             resample_vars=resample_vars,
-            backend=backend,
             n_samples=n_samples,
             split_method=split_method,
             train_fraction=train_fraction,
-            normalise_method=normalise_method,
-            method=method,
             n_strata=n_strata,
             block_mode=block_mode,
             block_hours=block_hours,
@@ -616,12 +654,12 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Decompose *target* by time scale (``emission``) or meteorology (``normet decompose``)."""
+        """Decompose *target* by time scale (``emission``) or meteorology (``normet analyse decompose``)."""
         if method not in ("emission", "meteorology"):
             raise ValueError("method is 'emission' or 'meteorology'")
         return self._start_cli(
             "decompose",
-            "decompose",
+            ("analyse", "decompose"),
             data=data,
             example=example,
             label=label,
@@ -661,7 +699,7 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Zero-shot Chronos In-Context Normalisation (``normet deweather``).
+        """Zero-shot Chronos In-Context Normalisation (``normet do-all --engine chronos``).
 
         With method='icn' the table holds the level in ``normalised`` and the
         event-preserving estimate in ``paired``: read a trend from the first, an event
@@ -727,7 +765,7 @@ class Tools:
         )
         return self._start_cli(
             "deweather",
-            "deweather",
+            "do-all",
             data=data,
             example=example,
             label=label,
@@ -737,9 +775,10 @@ class Tools:
                 (placebo_req, "--placebo-audit"),
             ),
             tail=tail,
+            engine="chronos",
             target=target,
-            met_vars=met_vars,
-            method=method,
+            covariates=met_vars,
+            chronos_mode=method,
             task_mode=task_mode,
             freeze_at=freeze_at,
             direction=direction,
@@ -775,13 +814,13 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Synthetic control of *treated* from the donors, its effect after *cutoff* (``normet scm``)."""
+        """Synthetic control of *treated* from the donors, its effect after *cutoff* (``normet scm run``)."""
         ckpt = self.path(model_path) if model_path is not None else None
         if ckpt is not None and not _is_chronos_backend(backend):
             raise ValueError("model_path is only supported when backend='chronos'")
         return self._start_cli(
             "scm",
-            "scm",
+            ("scm", "run"),
             data=data,
             example=example,
             label=label,
@@ -817,12 +856,12 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Conserved Ox-NOx deweathering (``normet normalise-ox``)."""
+        """Conserved Ox-NOx deweathering (``normet physics ox``)."""
         if not covariates:
             raise ValueError("give the meteorological covariates to deweather against")
         return self._start_cli(
             "normalise_ox",
-            "normalise-ox",
+            ("physics", "ox"),
             data=data,
             example=example,
             label=label,
@@ -862,7 +901,7 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Separable latent world-model de-weathering (``normet world-model``)."""
+        """Separable latent world-model de-weathering (``normet do-all --engine world_model``)."""
         if not targets:
             raise ValueError("give the target column(s) to de-weather")
         if not met_vars:
@@ -874,16 +913,17 @@ class Tools:
         )
         return self._start_cli(
             "world_model",
-            "world-model",
+            "do-all",
             data=data,
             example=example,
             label=label,
-            flags=((not paired, "--unpaired"),),
+            flags=((not paired, "--no-paired"),),
             tail=["--out", _OUTPUTS["world_model"], "--summary", "world_model_summary.json"],
+            engine="world_model",
             target=targets,
-            met=met_vars,
+            covariates=met_vars,
             met_head=met_head,
-            model_backend=model_backend,
+            wm_backend=model_backend,
             background=bg_opt,
             bg_quantile=bg_quantile,
             n_samples=n_samples,
@@ -905,14 +945,14 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Precursor-conditioned deweathering (``normet normalise-regime``)."""
+        """Precursor-conditioned deweathering (``normet physics regime``)."""
         if not precursors:
             raise ValueError("give the primary tracer columns that define the regime")
         if not covariates:
             raise ValueError("give the meteorological covariates to deweather against")
         return self._start_cli(
             "normalise_regime",
-            "normalise-regime",
+            ("physics", "regime"),
             data=data,
             example=example,
             label=label,
@@ -953,14 +993,14 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Conditional path-specific deweathering preserving T -> E -> Y (``normet normalise-path``)."""
+        """Conditional path-specific deweathering preserving T -> E -> Y (``normet physics path``)."""
         if not dispersion_vars:
             raise ValueError("give the pure dispersion covariates to resample")
         if not thermal_vars:
             raise ValueError("give the thermal/radiative covariates to condition on")
         return self._start_cli(
             "normalise_path",
-            "normalise-path",
+            ("physics", "path"),
             data=data,
             example=example,
             label=label,
@@ -1003,10 +1043,10 @@ class Tools:
         dispersion_vars: list[str] | None = None,
         label: str = "",
     ) -> str:
-        """Conservative co-emitted tracer-ratio dispersion elimination (``normet normalise-tracer``)."""
+        """Conservative co-emitted tracer-ratio dispersion elimination (``normet physics tracer``)."""
         return self._start_cli(
             "normalise_tracer",
-            "normalise-tracer",
+            ("physics", "tracer"),
             data=data,
             example=example,
             label=label,
@@ -1046,14 +1086,14 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Model-agnostic SIMEX EIV debiasing (``normet simex-deweather``)."""
+        """Model-agnostic SIMEX EIV debiasing (``normet physics simex``)."""
         if not covariates:
             raise ValueError("give the meteorological covariates")
         if not noise_sd and not reanalysis_cols:
             raise ValueError("provide noise_sd or reanalysis_cols for at least one covariate")
         return self._start_cli(
             "simex_deweather",
-            "simex-deweather",
+            ("physics", "simex"),
             data=data,
             example=example,
             label=label,
@@ -1205,23 +1245,24 @@ class Tools:
         embargo: int | None = None,
         label: str = "",
     ) -> str:
-        """Exogenous-synoptic IV normalisation with overidentification refusal (``normet normalise-iv``)."""
+        """Exogenous-synoptic IV normalisation with overidentification refusal (``normet do-all --engine iv``)."""
         if bool(synoptic_cols) != bool(feedback_cols):
             raise ValueError(
                 "supply both synoptic_cols and feedback_cols when specifying a custom feedback schema"
             )
         return self._start_cli(
             "normalise_iv",
-            "normalise-iv",
+            "do-all",
             data=data,
             example=example,
             label=label,
             tail=["--out", _OUTPUTS["normalise_iv"], "--summary", "iv_summary.json"],
+            engine="iv",
             target=target,
             synoptic=synoptic_cols,
             feedback_vars=feedback_cols,
-            mode=mode,
-            n_splits=n_splits,
+            iv_mode=mode,
+            cv_folds=n_splits,
             embargo=embargo,
         )
 
@@ -1244,12 +1285,12 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Dual static vs trailing climate-penalty decomposition (``normet climate-penalty``)."""
+        """Dual static vs trailing climate-penalty decomposition (``normet do-all --climate dual_penalty``)."""
         if not covariates:
             raise ValueError("give the covariates to condition on")
         return self._start_cli(
             "climate_penalty",
-            "climate-penalty",
+            "do-all",
             data=data,
             example=example,
             label=label,
@@ -1261,6 +1302,9 @@ class Tools:
                 "--summary",
                 "climate_penalty_summary.json",
             ],
+            engine="tree",
+            tree_backend=backend,
+            climate="dual_penalty",
             target=target,
             covariates=covariates,
             static_start=static_start,
@@ -1268,7 +1312,6 @@ class Tools:
             shifting_years=shifting_years,
             resample_vars=resample_vars,
             stratify_by=stratify_by,
-            backend=backend,
             train_fraction=train_fraction,
             embargo=embargo,
             n_samples=n_samples,
@@ -1450,16 +1493,16 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Sparse emission-shock state-space inversion (``normet shock-ssm``)."""
+        """Sparse emission-shock state-space inversion (``normet do-all --engine shock_ssm``)."""
         if not met_vars:
             raise ValueError("give the meteorological covariates to condition on")
         return self._start_cli(
             "shock_ssm",
-            "shock-ssm",
+            "do-all",
             data=data,
             example=example,
             label=label,
-            flags=((not allow_gaps, "--no-gaps"), (not paired, "--unpaired")),
+            flags=((not allow_gaps, "--no-gaps"), (not paired, "--no-paired")),
             tail=[
                 "--out",
                 _OUTPUTS["shock_ssm"],
@@ -1468,8 +1511,9 @@ class Tools:
                 "--summary",
                 "shock_ssm_summary.json",
             ],
+            engine="shock_ssm",
             target=target,
-            met=met_vars,
+            covariates=met_vars,
             met_head=met_head,
             transform=transform,
             train_size=train_size,
@@ -1557,12 +1601,12 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """In-context group-Shapley decomposition (``normet icn-decompose``)."""
+        """In-context group-Shapley decomposition (``normet chronos decompose``)."""
         if not met_vars:
             raise ValueError("give the meteorological covariates to attribute")
         return self._start_cli(
             "icn_decompose",
-            "icn-decompose",
+            ("chronos", "decompose"),
             data=data,
             example=example,
             label=label,
@@ -1592,12 +1636,12 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Second-order Shapley interaction indices (``normet shapley-interactions``)."""
+        """Second-order Shapley interaction indices (``normet analyse shapley``)."""
         if not covariates:
             raise ValueError("give the covariates to attribute")
         return self._start_cli(
             "shapley_interactions",
-            "shapley-interactions",
+            ("analyse", "shapley"),
             data=data,
             example=example,
             label=label,
@@ -1628,7 +1672,7 @@ class Tools:
         """Generate a synthetic benchmark and optionally score a normalised table."""
         return self._start_cli(
             "benchmark",
-            "benchmark",
+            ("lab", "benchmark"),
             label=label,
             family=family,
             n_days=n_days,
@@ -1657,10 +1701,10 @@ class Tools:
         temp_unit: str | None = None,
         label: str = "",
     ) -> str:
-        """Add meteorological physics features (``normet met-features``)."""
+        """Add meteorological physics features (``normet physics features``)."""
         return self._start_cli(
             "met_features",
-            "met-features",
+            ("physics", "features"),
             src=self.path(input_path),
             label=label,
             flags=(
@@ -1690,7 +1734,7 @@ class Tools:
         seed: int | None = None,
         label: str = "",
     ) -> str:
-        """Joint multi-receptor footprint inversion (``normet invert-footprints``)."""
+        """Joint multi-receptor footprint inversion (``normet transport invert-multisite``)."""
         if not footprints:
             raise ValueError("give at least one site -> footprint table")
         tail = [
@@ -1700,7 +1744,7 @@ class Tools:
         ]
         return self._start_cli(
             "invert_multisite",
-            "invert-footprints",
+            ("transport", "invert-multisite"),
             label=label,
             tail=tail,
             series=self.path(series),
@@ -1726,10 +1770,10 @@ class Tools:
         backend: str | None = None,
         label: str = "",
     ) -> str:
-        """Time-series cross-validation of a model of *target* (``normet cv``)."""
+        """Time-series cross-validation of a model of *target* (``normet audit cv``)."""
         return self._start_cli(
             "cv",
-            "cv",
+            ("audit", "cv"),
             data=data,
             example=example,
             label=label,
@@ -1755,14 +1799,14 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Covariate-conditioned Chronos gap imputation (``normet impute``)."""
+        """Covariate-conditioned Chronos gap imputation (``normet chronos impute``)."""
         if direction not in ("bidirectional", "forward", "backward"):
             raise ValueError(
                 f"direction must be 'bidirectional', 'forward', or 'backward', got {direction!r}"
             )
         return self._start_cli(
             "impute",
-            "impute",
+            ("chronos", "impute"),
             data=data,
             example=example,
             label=label,
@@ -1798,10 +1842,10 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Rolling probabilistic Chronos backtest (``normet backtest``)."""
+        """Rolling probabilistic Chronos backtest (``normet audit backtest``)."""
         return self._start_cli(
             "backtest",
-            "backtest",
+            ("audit", "backtest"),
             data=data,
             example=example,
             label=label,
@@ -1840,7 +1884,7 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Detect anomalous episodes (classical or conditional ``chronos``, ``normet events``)."""
+        """Detect anomalous episodes (classical or conditional ``chronos``, ``normet analyse events``)."""
         if method not in ("iqr", "isolation", "stl_residual", "chronos"):
             raise ValueError(
                 f"method must be 'iqr', 'isolation', 'stl_residual', or 'chronos', got {method!r}"
@@ -1854,7 +1898,7 @@ class Tools:
             raise ValueError("adaptive is only supported when method='chronos'")
         return self._start_cli(
             "events",
-            "events",
+            ("analyse", "events"),
             data=data,
             example=example,
             label=label,
@@ -1964,7 +2008,17 @@ class Tools:
                 + json.dumps(
                     {
                         k: cfg.get(k)
-                        for k in ("target", "covariates", "backend", "n_samples", "split_method")
+                        for k in (
+                            "target",
+                            "covariates",
+                            "engine",
+                            "tree_backend",
+                            "integration",
+                            "climate",
+                            "backend",
+                            "n_samples",
+                            "split_method",
+                        )
                         if cfg.get(k)
                     },
                     default=str,
@@ -2016,6 +2070,9 @@ class Tools:
             "normalise_path",
             "normalise_tracer",
             "simex_deweather",
+            "normalise_iv",
+            "climate_penalty",
+            "shock_ssm",
         ):
             text = readings.normalised_reading(df)
             if (

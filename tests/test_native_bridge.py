@@ -4030,10 +4030,10 @@ def test_train_n_cores_exposed_in_cli_and_bridge_env(bridge):
 
     cli = _build_cli()
     runner = CliRunner()
-    for sub in ("train", "do-all", "decompose", "cv"):
-        res = runner.invoke(cli, [sub, "--help"])
+    for sub in (("train",), ("do-all",), ("analyse", "decompose"), ("audit", "cv")):
+        res = runner.invoke(cli, [*sub, "--help"])
         assert res.exit_code == 0, res.output
-        assert "--n-cores" in res.output, f"--n-cores missing from {sub} --help"
+        assert "--n-cores" in res.output, f"--n-cores missing from {' '.join(sub)} --help"
 
     assert _single_config({"target": "NO2", "n_cores": 4}).n_cores == 4
     assert _single_config({"target": "NO2", "n_cores": 0}).n_cores is None

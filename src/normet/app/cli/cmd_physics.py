@@ -14,7 +14,7 @@ from ._common import (
     _cfg_float,
     _cfg_from_opts,
     _cfg_int,
-    _finite_or_none,
+    _json_clean,
     _load_table,
     _parse_model_config,
     _require_option,
@@ -28,11 +28,53 @@ from ._common import (
 CHEM_TAIL = "--method:ch=dml|crossfit|standard --backend --model-config --cutoff-days:float --n-splits:int --n-samples:int --log-transform:flag --unpaired:flag --seed:int"
 
 
-def _register(builder: CommandBuilder) -> None:
+def _feedback_schema(cfg: dict[str, Any], click: Any) -> Any:
+    from ...core.specs import CausalMetSchema
+
+    syn = _split_csv(cfg.get("synoptic"))
+    fb = _split_csv(cfg.get("feedback_vars"))
+    if bool(syn) != bool(fb):
+        raise click.UsageError(
+            "Supply both --synoptic and --feedback-vars when specifying a custom feedback schema."
+        )
+    if not syn or not fb:
+        return None
+    return CausalMetSchema(exogenous_synoptic=tuple(syn), feedback_prone=tuple(fb))
+
+
+def _run_iv_do_all(input_path: Path, cfg: dict[str, Any], click: Any) -> None:
+    from ... import normalise_exogenous_iv
+    from ...core.exceptions import ConfigError
+
+    target = _require_option(cfg, "target", "--target")
+    try:
+        res = normalise_exogenous_iv(
+            _load_table(input_path),
+            target=target,
+            schema=_feedback_schema(cfg, click),
+            mode=cfg.get("iv_mode") or "2sls",
+            n_splits=_cfg_int(cfg, "cv_folds", 5),
+            embargo=_cfg_int(cfg, "embargo", 0),
+        )
+    except ConfigError as exc:
+        raise click.UsageError(str(exc)) from exc
+    out_p = Path(cfg["out_path"])
+    _save_table(res.df.rename_axis("date").reset_index(), out_p)
+    if cfg.get("summary_path"):
+        _write_json(Path(cfg["summary_path"]), _json_clean(res.to_dict()), newline=True)
+    share_txt = "n/a" if res.feedback_share is None else f"{100 * res.feedback_share:.1f}%"
+    click.echo(
+        f"[do-all:iv] point_identified={res.point_identified}, "
+        f"exclusion={res.exclusion_status}, F={res.audit.first_stage_f:.2f}, "
+        f"feedback_share={share_txt} -> {out_p}" + (f" ({res.reason})" if res.reason else "")
+    )
+
+
+def _register_physics(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
-        "normalise-ox",
+        "ox",
         "--o3-col=O3 --no2-col=NO2 --no-col=NO --covariates~ --resample-vars~ --unit:ch=ug_m3|ppb",
         CHEM_TAIL,
         "--ox-out:out --nox-out:out",
@@ -75,7 +117,7 @@ def _register(builder: CommandBuilder) -> None:
         )
 
     @builder.command(
-        "normalise-regime",
+        "regime",
         "--target~ --precursors~ --covariates~ --resample-vars~",
         CHEM_TAIL,
         "--precursors-out:out",
@@ -113,7 +155,7 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(f"[normalise-regime] wrote {cfg['out_path']}")
 
     @builder.command(
-        "normalise-path",
+        "path",
         "--target~ --dispersion-vars~ --thermal-vars~ --activity-vars --method:ch=standard|crossfit|dml --backend --model-config --conditional-k:int --stratify-by --n-samples:int --log-transform:flag --back-transform:ch=arithmetic|geometric|smearing --paired:flag --no-full-reference:flag --decouple-direct-thermal:flag --temp-col --heating-base@heating_base_c:float --include-warm-kink:flag --cooling-base@cooling_base_c:float --smooth-degree:ch=1|2 --cutoff-days:float --n-splits:int --seed:int --summary-out:out",
         OPT_OUT_CFG,
     )
@@ -163,7 +205,7 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(f"[normalise-path] wrote {cfg['out_path']}\n{res.summary()}")
 
     @builder.command(
-        "normalise-tracer",
+        "tracer",
         "--target~ --tracer@tracer_col~ --target-bg --tracer-bg --bg-quantile:float --bg-window-days:float --min-tracer-excess:float --reference-excess --chem-vars --dispersion-vars",
         OPT_OUT_CFG,
     )
@@ -201,36 +243,6 @@ def _register(builder: CommandBuilder) -> None:
         )
         _save_table(res.df.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[normalise-tracer] wrote {cfg['out_path']}\n{res.summary()}")
-
-    @builder.command(
-        "audit-mediation",
-        "--target~ --temp-col --dispersion-vars --heating-base:float --include-warm-kink:flag --cooling-base:float --smooth-degree:ch=1|2 --log-transform:flag --raw-scale:flag --switch-dates --rdd-window-days:float --json-out:out",
-        OPT_OUT_CFG,
-    )
-    def audit_mediation_cmd(input: Path, **opts: Any) -> None:
-        from ... import audit_thermal_mediation
-
-        cfg = _cfg_from_opts(opts)
-        res = audit_thermal_mediation(
-            _load_table(input),
-            target=_require_option(cfg, "target", "--target"),
-            temp_col=cfg.get("temp_col") or "t2m",
-            dispersion_vars=_split_csv(cfg.get("dispersion_vars")),
-            heating_base_c=float(cfg["heating_base"])
-            if cfg.get("heating_base") is not None
-            else None,
-            include_warm_kink=bool(cfg.get("include_warm_kink")),
-            cooling_base_c=_cfg_float(cfg, "cooling_base", 24.0),
-            smooth_degree=int(cfg["smooth_degree"])
-            if cfg.get("smooth_degree") is not None
-            else None,
-            log_transform=(
-                True if cfg.get("log_transform") else (False if cfg.get("raw_scale") else "auto")
-            ),
-            switch_dates=_split_csv(cfg.get("switch_dates")),
-            rdd_window_days=_cfg_float(cfg, "rdd_window_days", 14.0),
-        )
-        _write_audit_output(res, cfg, "audit-mediation", click)
 
     @builder.command(
         "calibrate-met",
@@ -285,7 +297,7 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(f"[fuse-blh] wrote {opts['out_path']}\n{res.summary()}")
 
     @builder.command(
-        "simex-deweather",
+        "simex",
         "--target~ --covariates~ --noise-sd --reanalysis-cols --noise-mode:ch=multiplicative|additive --diurnal-night-multiplier:float --error-autocorr:float --error-tau-hours:float --lambdas --n-sim:int --extrapolant:ch=quadratic|rational|linear --trend-estimator:ch=theil_sen|ols --method:ch=world_model|standard|dml --backend --n-samples:int --log-transform:flag --paired:flag --seed:int --curve-out:out --summary-out:out",
         OPT_OUT_CFG,
     )
@@ -338,8 +350,42 @@ def _register(builder: CommandBuilder) -> None:
             _write_json(Path(cfg["summary_out"]), res.to_dict(), newline=True)
         click.echo(f"[simex-deweather] wrote {cfg['out_path']}\n{res.summary()}")
 
+
+def _register_audits(builder: CommandBuilder) -> None:
+    click = builder.click
+
     @builder.command(
-        "audit-eiv",
+        "mediation",
+        "--target~ --temp-col --dispersion-vars --heating-base:float --include-warm-kink:flag --cooling-base:float --smooth-degree:ch=1|2 --log-transform:flag --raw-scale:flag --switch-dates --rdd-window-days:float --json-out:out",
+        OPT_OUT_CFG,
+    )
+    def audit_mediation_cmd(input: Path, **opts: Any) -> None:
+        from ... import audit_thermal_mediation
+
+        cfg = _cfg_from_opts(opts)
+        res = audit_thermal_mediation(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            temp_col=cfg.get("temp_col") or "t2m",
+            dispersion_vars=_split_csv(cfg.get("dispersion_vars")),
+            heating_base_c=float(cfg["heating_base"])
+            if cfg.get("heating_base") is not None
+            else None,
+            include_warm_kink=bool(cfg.get("include_warm_kink")),
+            cooling_base_c=_cfg_float(cfg, "cooling_base", 24.0),
+            smooth_degree=int(cfg["smooth_degree"])
+            if cfg.get("smooth_degree") is not None
+            else None,
+            log_transform=(
+                True if cfg.get("log_transform") else (False if cfg.get("raw_scale") else "auto")
+            ),
+            switch_dates=_split_csv(cfg.get("switch_dates")),
+            rdd_window_days=_cfg_float(cfg, "rdd_window_days", 14.0),
+        )
+        _write_audit_output(res, cfg, "audit-mediation", click)
+
+    @builder.command(
+        "eiv",
         "--met@met_path:ex --normalised-col --observed-col --stability-proxies --blh-col --ws-col --temp-col --day-hours --night-hours --json-out:out",
         OPT_OUT_CFG,
     )
@@ -362,36 +408,8 @@ def _register(builder: CommandBuilder) -> None:
         )
         _write_audit_output(res, cfg, "audit-eiv", click)
 
-    def _feedback_schema(cfg: dict[str, Any]) -> Any:
-        from ...core.specs import CausalMetSchema
-
-        syn = _split_csv(cfg.get("synoptic"))
-        fb = _split_csv(cfg.get("feedback_vars"))
-        if bool(syn) != bool(fb):
-            raise click.UsageError(
-                "Supply both --synoptic and --feedback-vars when specifying a custom feedback schema."
-            )
-        if not syn or not fb:
-            return None
-        return CausalMetSchema(exogenous_synoptic=tuple(syn), feedback_prone=tuple(fb))
-
-    def _json_clean(obj: Any) -> Any:
-        import numpy as np
-
-        if isinstance(obj, dict):
-            return {str(k): _json_clean(v) for k, v in obj.items()}
-        if isinstance(obj, (list, tuple)):
-            return [_json_clean(v) for v in obj]
-        if isinstance(obj, (bool, np.bool_)):
-            return bool(obj)
-        if isinstance(obj, (int, np.integer)):
-            return int(obj)
-        if isinstance(obj, (float, np.floating)):
-            return _finite_or_none(float(obj))
-        return obj
-
     @builder.command(
-        "audit-feedback",
+        "feedback",
         "--target~ --synoptic --feedback-vars --n-splits:int --embargo:int --json-out:out",
         OPT_OUT_CFG,
     )
@@ -402,7 +420,7 @@ def _register(builder: CommandBuilder) -> None:
         res = audit_aerosol_feedback(
             _load_table(input),
             target=_require_option(cfg, "target", "--target"),
-            schema=_feedback_schema(cfg),
+            schema=_feedback_schema(cfg, click),
             n_splits=_cfg_int(cfg, "n_splits", 5),
             embargo=_cfg_int(cfg, "embargo", 0),
         )
@@ -429,31 +447,3 @@ def _register(builder: CommandBuilder) -> None:
         if cfg.get("json_out"):
             _write_json(Path(cfg["json_out"]), payload, newline=True)
         click.echo(f"[audit-feedback] wrote {out_p}\n{summary_txt}")
-
-    @builder.command(
-        "normalise-iv",
-        "--target~ --synoptic --feedback-vars --mode:ch=2sls|control_function --n-splits:int --embargo:int --summary@summary_path:out",
-        OPT_OUT_CFG,
-    )
-    def normalise_iv_cmd(input: Path, **opts: Any) -> None:
-        from ... import normalise_exogenous_iv
-
-        cfg = _cfg_from_opts(opts)
-        res = normalise_exogenous_iv(
-            _load_table(input),
-            target=_require_option(cfg, "target", "--target"),
-            schema=_feedback_schema(cfg),
-            mode=cfg.get("mode") or "2sls",
-            n_splits=_cfg_int(cfg, "n_splits", 5),
-            embargo=_cfg_int(cfg, "embargo", 0),
-        )
-        out_p = Path(cfg["out_path"])
-        _save_table(res.df.rename_axis("date").reset_index(), out_p)
-        if cfg.get("summary_path"):
-            _write_json(Path(cfg["summary_path"]), _json_clean(res.to_dict()), newline=True)
-        share_txt = "n/a" if res.feedback_share is None else f"{100 * res.feedback_share:.1f}%"
-        click.echo(
-            f"[normalise-iv] point_identified={res.point_identified}, "
-            f"exclusion={res.exclusion_status}, F={res.audit.first_stage_f:.2f}, "
-            f"feedback_share={share_txt} -> {out_p}" + (f" ({res.reason})" if res.reason else "")
-        )

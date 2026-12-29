@@ -174,8 +174,8 @@ def test_mcp_cli_python_agree_on_world_integration(tmp_path, monkeypatch):
         "value",
         ["ws"],
         data=str(data),
-        backend="world_model",
-        method="quantized",
+        engine="world_model",
+        integration="fast",
         paired=False,
         split_method="blocked",
         embargo=2,
@@ -188,8 +188,8 @@ def test_mcp_cli_python_agree_on_world_integration(tmp_path, monkeypatch):
         pd.read_csv(data),
         "value",
         covariates=["ws"],
-        backend="world_model",
-        method="quantized",
+        engine="world_model",
+        integration="fast",
         split_method="blocked",
         embargo=2,
         train_fraction=0.8,
@@ -244,11 +244,11 @@ def test_inspection_cli_never_unpickles(tmp_path, monkeypatch):
     path = tmp_path / "test.joblib"
     nm.save_run(nm.make_run(None, kind="test", seed=123), path)
     monkeypatch.setattr(joblib, "load", lambda *_: pytest.fail("unexpected load"))
-    result = CliRunner().invoke(_build_cli(), ["inspect-run", str(path)])
+    result = CliRunner().invoke(_build_cli(), ["lab", "inspect-run", str(path)])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["integrity_verified"]
     path.write_bytes(b"broken")
-    result = CliRunner().invoke(_build_cli(), ["inspect-run", str(path)])
+    result = CliRunner().invoke(_build_cli(), ["lab", "inspect-run", str(path)])
     assert result.exit_code != 0 and "integrity" in result.output
 
 

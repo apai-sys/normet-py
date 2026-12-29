@@ -113,6 +113,7 @@ def test_cli_and_tools(tmp_path, monkeypatch):
         cli,
         [
             "lab",
+            "study",
             a,
             "--question",
             "Scenario",
@@ -135,6 +136,7 @@ def test_cli_and_tools(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "REFUSED" in result.output and verify_scientific_capsule(root / "capsule.zip").ok
     command = [
+        "lab",
         "monitor",
         a,
         b,
@@ -152,7 +154,7 @@ def test_cli_and_tools(tmp_path, monkeypatch):
     monkeypatch.setenv("NORMET_MCP_ROOTS", str(root))
     tools = Tools(JobStore(str(root / "jobs")))
     monkeypatch.setattr(tools, "_start", lambda kind, argv, label: argv)
-    assert tools.start_lab_study(a, "Trend")[:2] == ["lab", a]
+    assert tools.start_lab_study(a, "Trend")[:3] == ["lab", "study", a]
     assert json.loads(tools.memory_priors(a, db, "value", ["ws"]))[0]["advisory_only"]
     assert json.loads(tools.monitor_check(a, b, "value", ["ws"]))["new_rows_evaluated"] == len(
         batch
@@ -178,6 +180,7 @@ def test_cli_and_tools(tmp_path, monkeypatch):
         cli,
         [
             "lab",
+            "study",
             a,
             "--question",
             "Scenario",

@@ -10,6 +10,7 @@ from typing import Any as Any
 
 import pandas as pd  # noqa: F401
 
+from ...core._choices import CLI_INTEGRATION_METHODS as CLI_INTEGRATION_METHODS
 from ...core._choices import INTEGRATION_METHODS as INTEGRATION_METHODS
 from ...core._choices import SPLIT_METHODS as SPLIT_METHODS
 from ...io.tables import _load_table as _load_table
@@ -42,6 +43,7 @@ from ._common import (  # noqa: F401 - compatibility exports
     _date_indexed_frame,
     _finite_or_none,
     _interaction_matrix_paths,
+    _json_clean,
     _load_dated_series,
     _load_pool,
     _load_yaml,
@@ -74,26 +76,63 @@ def _build_cli() -> Any:
         """Command-line interface for the normet modelling toolbox."""
         enable_default_logging("INFO")
 
-    # Registration order is visible through the Click group and its metadata.
     builder = _common.CommandBuilder(click, cli)
-    cmd_agent._register(builder)
-    cmd_deweather._register(builder)
-    cmd_foundation._register(builder)
-    cmd_deweather._register_interactions(builder)
-    cmd_analysis._register_benchmark(builder)
-    cmd_world_model._register_benchmark(builder)
-    cmd_analysis._register_screening(builder)
+
+    # Core daily-driver normalisation workflow.
+    cmd_deweather._register_core(builder)
+
+    # Orthogonal domain command groups.
+    analyse = builder.subgroup(
+        "analyse",
+        "Decomposition, Shapley interactions, trends, events, tails, PDP, uncertainty and rolling.",
+    )
+    cmd_deweather._register_analyse(analyse)
+    cmd_foundation._register_events(analyse)
+    cmd_analysis._register_tails(analyse)
+    cmd_diagnostics._register_analyse(analyse)
+
+    audit = builder.subgroup(
+        "audit",
+        "QA/QC screening, causal trap audits (mediation/EIV/feedback), separability, CV and backtest.",
+    )
+    cmd_deweather._register_diagnose(audit)
+    cmd_physics._register_audits(audit)
+    cmd_analysis._register_screening(audit)
+    cmd_analysis._register_cv(audit)
+    cmd_foundation._register_audit(audit)
+
+    physics = builder.subgroup(
+        "physics",
+        "Chemistry (Ox/regime/tracer), thermal path, SIMEX, BLH fusion, met features and rollout.",
+    )
+    cmd_physics._register_physics(physics)
+    cmd_analysis._register_features(physics)
+    cmd_world_model._register_rollout(physics)
+
+    scm = builder.subgroup("scm", "Synthetic control and panel causal inference.")
+    cmd_causal._register(scm)
+
+    transport = builder.subgroup(
+        "transport", "Back-trajectory clustering, footprint matrices and source inversion."
+    )
+    cmd_transport._register(transport)
+
+    chronos = builder.subgroup(
+        "chronos",
+        "Chronos foundation-model utilities (finetune, impute, decompose, pdp, attention, embed-sites).",
+    )
+    cmd_foundation._register_chronos(chronos)
+    cmd_diagnostics._register_chronos(chronos)
+
+    lab = builder.subgroup(
+        "lab", "Autopilot, preregistered studies, monitoring, capsules and benchmarks."
+    )
+    cmd_agent._register(lab)
+    cmd_analysis._register_benchmark(lab)
+    cmd_world_model._register_benchmark(lab)
+
+    # Publication outputs and environment info.
     cmd_figure._register(builder)
-    cmd_transport._register(builder)
-    cmd_physics._register(builder)
-    cmd_foundation._register_evaluation(builder)
-    cmd_analysis._register_features(builder)
-    cmd_world_model._register(builder)
-    cmd_deweather._register_trends(builder)
-    cmd_diagnostics._register(builder)
-    cmd_causal._register(builder)
-    cmd_analysis._register_cv(builder)
-    cmd_analysis._register_climate(builder)
     cmd_agent._register_reporting(builder)
     return cli
 

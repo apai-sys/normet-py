@@ -306,23 +306,18 @@ def test_mcp_server_exports_core_toolset_without_torch():
 
 
 def test_start_do_all_tool_exposes_method_and_strata() -> None:
-    """`--method`/`--n-strata` are separate from `--normalise-method`.
-
-    `normalise_method` chooses the engine (standard/dml); `method` chooses the
-    integration method inside it (auto/fast/exact/mc). A caller who can only
-    reach the engine cannot ask for the deterministic fast track, so both must
-    remain on the tool's signature.
-    """
+    """`engine`, `tree_backend`, `integration`, `climate`, and `n_strata` are orthogonal on MCP."""
     from normet.agent.tools import Tools
     from normet.app import mcp_server as m
 
     tool_sig = inspect.signature(Tools.start_do_all)
-    assert {"normalise_method", "method", "n_strata"} <= set(tool_sig.parameters)
+    expected = {"engine", "tree_backend", "integration", "climate", "n_strata"}
+    assert expected <= set(tool_sig.parameters)
     # The MCP tool is bound to the Tools method's own signature, so it offers
-    # both, with the method's defaults.
+    # all orthogonal v1.0 axes with the method's defaults.
     mcp_sig = inspect.signature(m._bind_tool(Tools, object(), "start_do_all"))
-    assert {"normalise_method", "method", "n_strata"} <= set(mcp_sig.parameters)
-    for name in ("method", "n_strata"):
+    assert expected <= set(mcp_sig.parameters)
+    for name in ("engine", "integration", "climate", "n_strata"):
         assert mcp_sig.parameters[name].default is tool_sig.parameters[name].default
 
 

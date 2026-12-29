@@ -223,8 +223,9 @@ def test_the_command_line_runs_icn_as_do_all_does(
     record.to_csv(tmp_path / "in.csv", index=False)
     pool.dropna().to_csv(tmp_path / "pool.csv", index=False)
     args = [
-        "deweather", str(tmp_path / "in.csv"), "--target", "value", "--met-vars", "ws,temp",
-        "--method", "icn", "--context-length", "48", "--prediction-length", "12",
+        "do-all", str(tmp_path / "in.csv"), "--engine", "chronos",
+        "--target", "value", "--covariates", "ws,temp",
+        "--chronos-mode", "icn", "--context-length", "48", "--prediction-length", "12",
         "--n-samples", "3", "--seed", "5", "--device", "cpu",
         "--resample-data", str(tmp_path / "pool.csv"), "--out", str(tmp_path / "out.csv"),
     ]  # fmt: skip

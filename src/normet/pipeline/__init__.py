@@ -4,7 +4,6 @@ from ..analysis.rolling import RollingConfig
 from .autopilot import AutopilotBranchRecord, AutopilotConfig, AutopilotResult, run_autopilot
 from .do_all import (
     CHRONOS_BACKEND,
-    CHRONOS_BACKEND_ALIASES,
     SingleConfig,
     UncConfig,
     do_all,
@@ -19,7 +18,6 @@ __all__ = [
     "AutopilotResult",
     "run_autopilot",
     "CHRONOS_BACKEND",
-    "CHRONOS_BACKEND_ALIASES",
     "is_chronos_backend",
     "do_all",
     "do_all_unc",

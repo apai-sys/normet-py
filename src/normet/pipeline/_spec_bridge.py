@@ -113,7 +113,7 @@ def _same(key: str, old: Any, new: Any) -> bool:
     if old is new:
         return True
     if key == "backend" and isinstance(old, str):
-        aliases = {"chronos-2": "chronos", "chronos-3": "chronos", "icn": "chronos"}
+        aliases = {"icn": "chronos"}
         old = _canonical_backend(old)
         return aliases.get(old, old) == aliases.get(new, new)
     if key == "stratify_by" and isinstance(old, str):

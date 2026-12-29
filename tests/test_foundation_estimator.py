@@ -22,7 +22,6 @@ from normet.analysis.decomposition import DecomposeConfig, _rank_by_sensitivity
 from normet.core.exceptions import ConfigError
 from normet.foundation import (
     CHRONOS_BACKEND,
-    CHRONOS_BACKEND_ALIASES,
     DEFAULT_MODEL,
     FINETUNE_MODEL,
     ChronosEstimator,
@@ -119,13 +118,15 @@ def test_default_model_is_chronos_three_small():
     assert ChronosEstimator().model_name == DEFAULT_MODEL
 
 
-def test_backend_aliases_resolve_to_the_generic_name():
-    """Configs and scripts written against either family keep dispatching."""
+def test_chronos_backend_canonical_only():
+    """Only the canonical generic name 'chronos' resolves as a Chronos backend."""
+    import normet.foundation as fnd
+
     assert CHRONOS_BACKEND == "chronos"
-    assert CHRONOS_BACKEND_ALIASES == ("chronos-2", "chronos-3")
-    for alias in ("chronos", "chronos-2", "chronos-3", " Chronos-3 "):
+    assert not hasattr(fnd, "CHRONOS_BACKEND_ALIASES")
+    for alias in ("chronos", " Chronos ", "CHRONOS"):
         assert is_chronos_backend(alias)
-    for other in ("flaml", "lgbm", "world_model", "", None):
+    for other in ("chronos-2", "chronos-3", "flaml", "lgbm", "world_model", "", None):
         assert not is_chronos_backend(other)
 
 

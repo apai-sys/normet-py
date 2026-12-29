@@ -28,8 +28,11 @@ watch it with `normet_job_status` and never load a whole table into context.
 
 2. **Train and normalise**
    - `normet_start_do_all` with the confirmed `target` and `covariates`.
-     Choose the backend (`flaml` default, `lightgbm`, or `chronos` when the
-     foundation extra is installed) and the split (`random` or `blocked`).
+     Choose the `engine` (`tree` default with `tree_backend='lightgbm'` or
+     `'flaml'`, `crossfit`, `dml`, `world_model`, `chronos`, `shock_ssm`, or
+     `iv`), `integration` (`auto`, `exact`, `fast`, or `mc`), and `climate`
+     (`record`, `static`, `shifting`, or `dual_penalty`), plus the split
+     (`random` or `blocked`).
    - `normet_job_status` until the job has ended. Report the job id and its
      `normet` command.
 

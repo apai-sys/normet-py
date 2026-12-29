@@ -905,11 +905,13 @@ def test_draw_bank_and_cli_deweather_write_verifiable_manifests(
         )[-1],
     )
     cli_base = [
-        "deweather",
+        "do-all",
         str(src_csv),
+        "--engine",
+        "chronos",
         "--target",
         "value",
-        "--met-vars",
+        "--covariates",
         "ws",
         "--context-length",
         "24",
@@ -917,7 +919,7 @@ def test_draw_bank_and_cli_deweather_write_verifiable_manifests(
         "12",
         "--n-samples",
         "2",
-        "--method",
+        "--chronos-mode",
         "icn",
         "--direction",
         "forward",
@@ -1024,15 +1026,17 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
             equal_nan=True,
         )
 
-    # 3. CLI deweather (same seed=0, context=24, prediction_length=12, n_samples=2)
+    # 3. CLI do-all --engine chronos (same seed=0, context=24, prediction_length=12, n_samples=2)
     cli_res = CliRunner().invoke(
         _build_cli(),
         [
-            "deweather",
+            "do-all",
             str(src_csv),
+            "--engine",
+            "chronos",
             "--target",
             "value",
-            "--met-vars",
+            "--covariates",
             "ws",
             "--context-length",
             "24",
@@ -1040,7 +1044,7 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
             "12",
             "--n-samples",
             "2",
-            "--method",
+            "--chronos-mode",
             "icn",
             "--seed",
             "0",

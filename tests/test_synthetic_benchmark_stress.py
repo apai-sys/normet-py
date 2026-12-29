@@ -183,6 +183,7 @@ def test_debias_zero_skill_gating_and_cli_agent_benchmark_stress_flags(tmp_path:
     res = runner.invoke(
         _build_cli(),
         [
+            "lab",
             "benchmark",
             "--family",
             "F2_multiplicative",
@@ -221,8 +222,8 @@ def test_debias_zero_skill_gating_and_cli_agent_benchmark_stress_flags(tmp_path:
     # Agent Tools.make_benchmark forwards stress flags onto the CLI argv
     captured_argv: list[str] = []
 
-    def _capture(self: Any, kind: str, cmd: str, **kwargs: Any) -> str:
-        captured_argv.append(cmd)
+    def _capture(self: Any, kind: str, cmd: Any, **kwargs: Any) -> str:
+        captured_argv.append(" ".join(cmd) if isinstance(cmd, (list, tuple)) else str(cmd))
         captured_argv.extend(f"{k}={v}" for k, v in sorted(kwargs.items()) if v is not None)
         return "job-test"
 

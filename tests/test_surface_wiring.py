@@ -118,7 +118,7 @@ def test_do_all_dml_routes_to_dml_normalise(monkeypatch: pytest.MonkeyPatch) -> 
     [
         ({"normalise_method": "magic"}, "normalise_method"),
         ({"normalise_method": "dml", "cross_fit": True}, "cross_fit"),
-        ({"normalise_method": "dml", "backend": "chronos-2"}, "Chronos"),
+        ({"normalise_method": "dml", "backend": "chronos"}, "Chronos"),
         ({"block_mode": "bridge"}, "block_mode"),
         ({"block_mode": "markov"}, "block_hours"),
         ({"block_mode": "markov", "block_hours": 1}, "block_hours"),
@@ -155,10 +155,10 @@ def test_cli_do_all_forwards_yaml_config_fields(monkeypatch: pytest.MonkeyPatch,
     _frame().to_csv(data, index=False)
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(
+        "engine: dml\n"
         "control_variates: true\n"
         "block_mode: markov\n"
         "block_hours: 3\n"
-        "normalise_method: dml\n"
         "dml_cutoff_days: 21\n",
         encoding="utf-8",
     )
@@ -174,7 +174,7 @@ def test_cli_do_all_forwards_yaml_config_fields(monkeypatch: pytest.MonkeyPatch,
             "value",
             "--covariates",
             "t2m,blh",
-            "--backend",
+            "--tree-backend",
             "lightgbm",
             "--n-samples",
             "2",
@@ -188,7 +188,7 @@ def test_cli_do_all_forwards_yaml_config_fields(monkeypatch: pytest.MonkeyPatch,
     assert captured["control_variates"] is True
     assert captured["block_mode"] == "markov"
     assert captured["block_hours"] == 3
-    assert captured["normalise_method"] == "dml"
+    assert captured["engine"] == "dml"
     assert captured["dml_cutoff_days"] == 21.0
     assert out_path.exists()
 
@@ -203,14 +203,14 @@ def test_tools_start_do_all_argv_carries_new_options(monkeypatch: pytest.MonkeyP
     tools.start_do_all(
         "value",
         ["t2m", "blh"],
-        normalise_method="dml",
+        engine="dml",
         control_variates=True,
         block_mode="markov",
         block_hours=3,
         dml_cutoff_days=21.0,
     )
     argv = captured["argv"]
-    assert "--normalise-method" in argv and argv[argv.index("--normalise-method") + 1] == "dml"
+    assert "--engine" in argv and argv[argv.index("--engine") + 1] == "dml"
     assert "--control-variates" in argv
     assert argv[argv.index("--block-mode") + 1] == "markov"
     assert argv[argv.index("--block-hours") + 1] == "3"
@@ -221,8 +221,8 @@ def test_tools_start_do_all_argv_carries_method_and_strata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The integration method is a separate axis from the engine, and both
-    reach the CLI: ``--normalise-method`` picks standard/dml, ``--method``
-    picks auto/fast/exact/mc, ``--n-strata`` sizes the fast track."""
+    reach the CLI: ``--engine`` picks tree/crossfit/dml/..., ``--integration``
+    picks auto/exact/fast/mc, ``--n-strata`` sizes the fast track."""
     tools = Tools()
     captured: dict = {}
     monkeypatch.setattr(tools, "_source", lambda data, example: "in.csv")
@@ -232,20 +232,20 @@ def test_tools_start_do_all_argv_carries_method_and_strata(
     tools.start_do_all(
         "value",
         ["t2m"],
-        normalise_method="standard",
-        method="fast",
+        engine="tree",
+        integration="fast",
         n_strata=32,
     )
     argv = captured["argv"]
-    assert argv[argv.index("--normalise-method") + 1] == "standard"
-    assert argv[argv.index("--method") + 1] == "fast"
+    assert argv[argv.index("--engine") + 1] == "tree"
+    assert argv[argv.index("--integration") + 1] == "fast"
     assert argv[argv.index("--n-strata") + 1] == "32"
 
 
 def test_tools_start_do_all_rejects_unknown_method() -> None:
     tools = Tools()
-    with pytest.raises(ValueError, match="method is"):
-        tools.start_do_all("value", ["t2m"], method="quantized-ish")
+    with pytest.raises(ValueError, match="integration is"):
+        tools.start_do_all("value", ["t2m"], integration="quantized")
     with pytest.raises(ValueError, match="n_strata"):
         tools.start_do_all("value", ["t2m"], n_strata=1)
 
@@ -363,7 +363,7 @@ def test_cli_met_features_adds_physics_columns(tmp_path) -> None:
         }
     ).to_csv(src, index=False)
     out = tmp_path / "out.csv"
-    result = CliRunner().invoke(_build_cli(), ["met-features", str(src), "--out", str(out)])
+    result = CliRunner().invoke(_build_cli(), ["physics", "features", str(src), "--out", str(out)])
     assert result.exit_code == 0, result.output
     got = pd.read_csv(out)
     assert {"u_wind", "v_wind", "ventilation_coef", "vpd"} <= set(got.columns)
@@ -379,7 +379,7 @@ def test_tools_make_met_features_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     tools.make_met_features("in.csv", include_memory=True, group_col="site")
     argv = captured["argv"]
     assert captured["kind"] == "met_features"
-    assert argv[:2] == ["met-features", "in.csv"]
+    assert argv[:3] == ["physics", "features", "in.csv"]
     assert "--include-memory" in argv
     assert argv[argv.index("--group-col") + 1] == "site"
     assert argv[argv.index("--out") + 1] == "met_features.csv"
@@ -435,7 +435,8 @@ def test_cli_invert_footprints_wide_csv_with_a_named_date_column(tmp_path) -> No
     result = CliRunner().invoke(
         _build_cli(),
         [
-            "invert-footprints",
+            "transport",
+            "invert-multisite",
             "--footprint",
             f"site_A={tmp_path / 'fp_a.csv'}",
             "--footprint",
@@ -482,9 +483,11 @@ def test_cli_deweather_bank_reaggregation_applies_surprise_tau(
     result = CliRunner().invoke(
         _build_cli(),
         [
-            "deweather",
+            "do-all",
             str(data),
-            "--method",
+            "--engine",
+            "chronos",
+            "--chronos-mode",
             "icn",
             "--bank",
             str(bank),
@@ -527,7 +530,7 @@ def test_cli_normalise_ox_maps_the_none_sentinel(monkeypatch: pytest.MonkeyPatch
         }
     ).to_csv(data, index=False)
     out = tmp_path / "out.csv"
-    base = ["normalise-ox", str(data), "--covariates", "t2m", "--out", str(out)]
+    base = ["physics", "ox", str(data), "--covariates", "t2m", "--out", str(out)]
     result = CliRunner().invoke(_build_cli(), [*base, "--no-col", "none"])
     assert result.exit_code == 0, result.output
     assert seen["no_col"] is None
@@ -569,7 +572,7 @@ def test_cli_normalise_ox_output_carries_the_generic_observed_columns(
     out = tmp_path / "out.csv"
     result = CliRunner().invoke(
         _build_cli(),
-        ["normalise-ox", str(data), "--covariates", "t2m", "--no-col", "none", "--out", str(out)],
+        ["physics", "ox", str(data), "--covariates", "t2m", "--no-col", "none", "--out", str(out)],
     )
     assert result.exit_code == 0, result.output
     written = pd.read_csv(out, index_col=0, parse_dates=True)
@@ -610,6 +613,7 @@ def test_cli_decompose_passes_groups_attribution_and_interactions(
     result = CliRunner().invoke(
         _build_cli(),
         [
+            "analyse",
             "decompose",
             str(data),
             "--target",
@@ -650,6 +654,7 @@ def test_cli_decompose_passes_groups_attribution_and_interactions(
     result = CliRunner().invoke(
         _build_cli(),
         [
+            "analyse",
             "decompose",
             str(data),
             "--target",
@@ -690,7 +695,7 @@ def test_cli_do_all_rejects_markov_without_block_hours(tmp_path) -> None:
             "value",
             "--covariates",
             "t2m",
-            "--backend",
+            "--tree-backend",
             "lightgbm",
             "--block-mode",
             "markov",

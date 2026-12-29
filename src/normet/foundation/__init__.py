@@ -14,7 +14,6 @@ from .embedding_diagnostics import (
 )
 from .estimator import (
     CHRONOS_BACKEND,
-    CHRONOS_BACKEND_ALIASES,
     CHRONOS_DEFAULT_SAMPLES,
     DEFAULT_MODEL,
     FINETUNE_MODEL,
@@ -100,7 +99,6 @@ from .runner import ChronosRunner
 
 __all__ = [
     "CHRONOS_BACKEND",
-    "CHRONOS_BACKEND_ALIASES",
     "CHRONOS_DEFAULT_SAMPLES",
     "CHRONOS_METHODS",
     "CHRONOS_TASK_MODES",

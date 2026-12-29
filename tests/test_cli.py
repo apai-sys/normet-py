@@ -33,39 +33,43 @@ def test_cli_help():
     runner = CliRunner()
     result = runner.invoke(_build_cli(), ["--help"])
     assert result.exit_code == 0
-    for cmd in ("do-all", "decompose", "scm", "cv", "info"):
+    for cmd in (
+        "do-all",
+        "analyse",
+        "audit",
+        "physics",
+        "scm",
+        "transport",
+        "chronos",
+        "lab",
+        "info",
+    ):
         assert cmd in result.output
 
 
 @needs_click
 def test_cli_backend_choices_track_the_registry():
-    """The --backend literal had gone stale, offering flaml long after lightgbm registered.
-
-    Sourcing the choices from the registry is only worth anything if it stays
-    sourced from the registry, so assert the two agree rather than pinning a list
-    here that can drift the same way.
-    """
+    """The backend choices on CLI commands stay sourced from the registry."""
     from click.testing import CliRunner
 
     from normet.app.cli import _build_cli
     from normet.backends import backend_registry
 
     runner = CliRunner()
-    for cmd in ("do-all", "decompose", "cv"):
-        out = runner.invoke(_build_cli(), [cmd, "--help"]).output
-        line = next(ln for ln in out.splitlines() if "--backend" in ln)
+    for argv, flag in (
+        (["do-all", "--help"], "--tree-backend"),
+        (["analyse", "decompose", "--help"], "--backend"),
+        (["audit", "cv", "--help"], "--backend"),
+    ):
+        out = runner.invoke(_build_cli(), argv).output
+        line = next(ln for ln in out.splitlines() if flag in ln)
         for name in backend_registry.available:
-            assert name in line, f"{cmd}: {name} missing from {line!r}"
+            assert name in line, f"{argv}: {name} missing from {line!r}"
 
 
 @needs_click
 def test_only_the_commands_with_a_zero_shot_path_offer_that_backend():
-    """chronos-2 is not in the registry, and only some commands have a path for it.
-
-    The registry's contract is train/save/load and Chronos-2 does none of the
-    three, so it is added to one command's choice list rather than registered.
-    decompose and cv have no zero-shot counterpart and must not advertise one.
-    """
+    """chronos is offered only on commands with a zero-shot path (and no versioned aliases)."""
     from click.testing import CliRunner
 
     from normet.app.cli import _build_cli
@@ -73,37 +77,49 @@ def test_only_the_commands_with_a_zero_shot_path_offer_that_backend():
 
     runner = CliRunner()
 
-    def backend_line(cmd: str) -> str:
-        out = runner.invoke(_build_cli(), [cmd, "--help"]).output
-        return next(ln for ln in out.splitlines() if "--backend" in ln)
+    do_all_out = runner.invoke(_build_cli(), ["do-all", "--help"]).output
+    engine_line = next(ln for ln in do_all_out.splitlines() if "--engine" in ln)
+    assert CHRONOS_BACKEND in engine_line
+    assert "chronos-2" not in do_all_out and "chronos-3" not in do_all_out
 
-    for cmd in ("do-all", "decompose"):
-        assert CHRONOS_BACKEND in backend_line(cmd), cmd
-    # cv trains and scores folds; there is nothing to train zero-shot.
-    assert CHRONOS_BACKEND not in backend_line("cv")
+    decomp_out = runner.invoke(_build_cli(), ["analyse", "decompose", "--help"]).output
+    decomp_line = next(ln for ln in decomp_out.splitlines() if "--backend" in ln)
+    assert CHRONOS_BACKEND in decomp_line
+    assert "chronos-2" not in decomp_line and "chronos-3" not in decomp_line
+
+    cv_out = runner.invoke(_build_cli(), ["audit", "cv", "--help"]).output
+    cv_line = next(ln for ln in cv_out.splitlines() if "--backend" in ln)
+    assert CHRONOS_BACKEND not in cv_line
 
 
 @needs_click
-def test_cli_deweather_is_advertised_and_documented():
+def test_cli_do_all_chronos_is_advertised_and_documented():
     from click.testing import CliRunner
 
     from normet.app.cli import _build_cli
 
     runner = CliRunner()
-    assert "deweather" in runner.invoke(_build_cli(), ["--help"]).output
+    top = runner.invoke(_build_cli(), ["--help"]).output
+    assert "do-all" in top and "deweather" not in top
 
-    out = runner.invoke(_build_cli(), ["deweather", "--help"]).output
-    for flag in ("--target", "--met-vars", "--n-samples", "--quantiles", "--device", "--out"):
+    out = runner.invoke(_build_cli(), ["do-all", "--help"]).output
+    for flag in (
+        "--engine",
+        "--integration",
+        "--climate",
+        "--target",
+        "--covariates",
+        "--n-samples",
+        "--quantiles",
+        "--device",
+        "--out",
+    ):
         assert flag in out, flag
 
 
 @needs_click
-def test_cli_deweather_refuses_without_met_vars(tmp_path):
-    """Without covariates the run is a plain forecast, not a de-weathering.
-
-    Failing here costs a second; failing after the checkpoint download costs
-    minutes and produces a column named `normalised` that normalises nothing.
-    """
+def test_cli_chronos_do_all_refuses_without_covariates(tmp_path):
+    """Without covariates the run is a plain forecast, not a de-weathering."""
     import pandas as pd
     from click.testing import CliRunner
 
@@ -116,10 +132,19 @@ def test_cli_deweather_refuses_without_met_vars(tmp_path):
 
     result = CliRunner().invoke(
         _build_cli(),
-        ["deweather", str(src), "--target", "PM2.5", "--out", str(tmp_path / "o.csv")],
+        [
+            "do-all",
+            str(src),
+            "--engine",
+            "chronos",
+            "--target",
+            "PM2.5",
+            "--out",
+            str(tmp_path / "o.csv"),
+        ],
     )
     assert result.exit_code != 0
-    assert "--met-vars is required" in result.output
+    assert "--covariates is required" in result.output
 
 
 @needs_click
@@ -159,6 +184,7 @@ def test_cli_finetune_saves_the_adapted_checkpoint(monkeypatch, tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "chronos",
             "finetune",
             str(src),
             "--target",
@@ -214,7 +240,8 @@ def test_cli_cluster_trajectories_writes_air_mass_groups(tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "cluster-trajectories",
+            "transport",
+            "cluster",
             "--tdumps",
             str(tmp_path / "tdump_*"),
             "--n-clusters",
@@ -281,7 +308,8 @@ def test_cli_footprint_matrix_forwards_the_physics_and_regions(monkeypatch, tmp_
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "footprint-matrix",
+            "transport",
+            "footprint",
             "--tdumps",
             str(tmp_path / "tdump_*"),
             "--region-file",
@@ -317,7 +345,8 @@ def test_cli_footprint_matrix_forwards_the_physics_and_regions(monkeypatch, tmp_
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "footprint-matrix",
+            "transport",
+            "footprint",
             "--tdumps",
             str(tmp_path / "tdump_*"),
             "--region-file",
@@ -360,7 +389,8 @@ def test_cli_invert_source_recovers_the_planted_intensities(tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "invert-source",
+            "transport",
+            "invert",
             str(matrix),
             "--series",
             str(series),
@@ -448,7 +478,8 @@ def test_cli_invert_source_forwards_the_knobs(monkeypatch, tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "invert-source",
+            "transport",
+            "invert",
             str(matrix),
             "--series",
             str(series),
@@ -528,6 +559,7 @@ def test_cli_world_benchmark_runs_the_harness_and_names_the_best(monkeypatch, tm
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "lab",
             "world-benchmark",
             "--families",
             "F1_additive,F2_multiplicative",
@@ -580,6 +612,7 @@ def test_cli_world_benchmark_runs_the_harness_and_names_the_best(monkeypatch, tm
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "lab",
             "world-benchmark",
             "--sweep",
             "--lambdas",
@@ -601,7 +634,7 @@ def test_cli_world_benchmark_runs_the_harness_and_names_the_best(monkeypatch, tm
     # An unknown method is rejected before the harness runs.
     res = CliRunner().invoke(
         _build_cli(),
-        ["world-benchmark", "--methods", "magic", "--out", str(tmp_path / "x.csv")],
+        ["lab", "world-benchmark", "--methods", "magic", "--out", str(tmp_path / "x.csv")],
     )
     assert res.exit_code != 0 and "unknown method" in res.output
 
@@ -628,7 +661,8 @@ def test_cli_screen_aq_flags_and_cleans_the_target(tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "screen-aq",
+            "audit",
+            "screen",
             str(src),
             "--target",
             "NO2",
@@ -676,6 +710,7 @@ def test_cli_lag_writes_acf_pacf_and_ccf(tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "audit",
             "lag",
             str(src),
             "--target",
@@ -813,8 +848,8 @@ def test_cli_do_all_and_decompose_preserve_backend_default_n_samples(monkeypatch
             "PM2.5",
             "--covariates",
             "t2m",
-            "--backend",
-            "chronos-2",
+            "--engine",
+            "tree",
             "--out",
             str(tmp_path / "do_all.csv"),
         ],
@@ -823,6 +858,7 @@ def test_cli_do_all_and_decompose_preserve_backend_default_n_samples(monkeypatch
     r2 = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "decompose",
             str(src),
             "--target",
@@ -832,7 +868,7 @@ def test_cli_do_all_and_decompose_preserve_backend_default_n_samples(monkeypatch
             "--method",
             "meteorology",
             "--backend",
-            "chronos-2",
+            "chronos",
             "--out",
             str(tmp_path / "decomp.csv"),
         ],
@@ -844,7 +880,7 @@ def test_cli_do_all_and_decompose_preserve_backend_default_n_samples(monkeypatch
 
 @needs_click
 def test_cli_do_all_cross_fit_flags_reach_the_engine(monkeypatch, tmp_path):
-    """`--cross-fit` and `--cv-folds` drive ``nm.crossfit_normalise`` through do_all."""
+    """`--engine crossfit` and `--cv-folds` drive crossfit through do_all."""
     import pandas as pd
     from click.testing import CliRunner
 
@@ -863,6 +899,7 @@ def test_cli_do_all_cross_fit_flags_reach_the_engine(monkeypatch, tmp_path):
     seen: dict = {}
 
     def _fake_do_all(*args, **kwargs):
+        seen.clear()
         seen.update(kwargs)
         out = pd.DataFrame({"observed": [1.0], "normalised": [1.0]}, index=df["date"][:1])
         out.index.name = "date"
@@ -872,20 +909,20 @@ def test_cli_do_all_cross_fit_flags_reach_the_engine(monkeypatch, tmp_path):
     runner = CliRunner()
     base = [
         "do-all", str(src), "--target", "NO2", "--covariates", "ws",
-        "--backend", "lightgbm", "--out", str(tmp_path / "out.csv"),
+        "--tree-backend", "lightgbm", "--out", str(tmp_path / "out.csv"),
     ]  # fmt: skip
-    res = runner.invoke(_build_cli(), base + ["--cross-fit", "--cv-folds", "3"])
+    res = runner.invoke(_build_cli(), base + ["--engine", "crossfit", "--cv-folds", "3"])
     assert res.exit_code == 0, res.output
-    assert seen["cross_fit"] is True and seen["cv_folds"] == 3
+    assert seen["engine"] == "crossfit" and seen["cv_folds"] == 3
 
-    res = runner.invoke(_build_cli(), base + ["--no-cross-fit"])
+    res = runner.invoke(_build_cli(), base + ["--engine", "tree"])
     assert res.exit_code == 0, res.output
-    assert seen["cross_fit"] is False and seen["cv_folds"] == 3
+    assert seen["engine"] == "tree" and "cv_folds" not in seen
 
 
 @needs_click
 def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
-    """`normet deweather --method icn` routes through ICN-v1 and saves normet schema."""
+    """`normet do-all --engine chronos` routes through ICN-v1 by default and saves normet schema."""
     import numpy as np
     import pandas as pd
     from click.testing import CliRunner
@@ -894,8 +931,8 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     from normet.foundation import ChronosEstimator, ICNResult
 
     runner = CliRunner()
-    help_out = runner.invoke(_build_cli(), ["deweather", "--help"]).output
-    assert "--method" in help_out
+    help_out = runner.invoke(_build_cli(), ["do-all", "--help"]).output
+    assert "--chronos-mode" in help_out
     assert "--estimate" not in help_out
     assert "--pairing" in help_out
     assert "--point-estimate" in help_out
@@ -950,11 +987,13 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     res = runner.invoke(
         _build_cli(),
         [
-            "deweather",
+            "do-all",
             str(src),
+            "--engine",
+            "chronos",
             "--target",
             "PM2.5",
-            "--met-vars",
+            "--covariates",
             "t2m",
             "--context-length",
             "48",
@@ -962,7 +1001,7 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
             "24",
             "--n-samples",
             "3",
-            "--method",
+            "--chronos-mode",
             "icn",
             "--log-transform",
             "--pairing",
@@ -995,23 +1034,18 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     assert (saved["normalised"] == 12.0).all() and (saved["paired"] == 15.0).all()
     assert (saved["q900"] == 14.0).all() and (saved["paired_q900"] == 17.0).all()
 
-    config = tmp_path / "old.yml"
-    config.write_text("estimate: paired\n")
-    common = ["deweather", str(src), "--target", "PM2.5", "--met-vars", "t2m", "--out", "x.csv"]
-    for old in (["--estimate", "paired"], ["--config", str(config)]):
-        gone = runner.invoke(_build_cli(), [*common, *old])
-        assert gone.exit_code == 2 and "`paired`" in gone.output
-
     bad = runner.invoke(
         _build_cli(),
         [
-            "deweather",
+            "do-all",
             str(src),
+            "--engine",
+            "chronos",
             "--target",
             "PM2.5",
-            "--met-vars",
+            "--covariates",
             "t2m",
-            "--method",
+            "--chronos-mode",
             "deweather",
             "--log-transform",
             "--out",
@@ -1020,16 +1054,18 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     )
     assert bad.exit_code != 0
 
-    # Default `normet deweather` (without --method) now routes directly to ICN-v1.
+    # Default `normet do-all --engine chronos` (without --chronos-mode) routes directly to ICN-v1.
     default_icn_csv = tmp_path / "default_icn.csv"
     res_def = runner.invoke(
         _build_cli(),
         [
-            "deweather",
+            "do-all",
             str(src),
+            "--engine",
+            "chronos",
             "--target",
             "PM2.5",
-            "--met-vars",
+            "--covariates",
             "t2m",
             "--pairing",
             "ratio",
@@ -1043,13 +1079,15 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     bad_pairing = runner.invoke(
         _build_cli(),
         [
-            "deweather",
+            "do-all",
             str(src),
+            "--engine",
+            "chronos",
             "--target",
             "PM2.5",
-            "--met-vars",
+            "--covariates",
             "t2m",
-            "--method",
+            "--chronos-mode",
             "deweather",
             "--pairing",
             "ratio",
@@ -1058,12 +1096,12 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
         ],
     )
     assert bad_pairing.exit_code != 0
-    assert "require --method icn" in bad_pairing.output
+    assert "require --chronos-mode icn" in bad_pairing.output
 
 
 @needs_click
 def test_cli_scm_chronos_backend(monkeypatch, tmp_path):
-    """`normet scm --backend chronos` exposes and dispatches chronos backend."""
+    """`normet scm run --backend chronos` exposes and dispatches chronos backend."""
     import pandas as pd
     from click.testing import CliRunner
 
@@ -1071,7 +1109,7 @@ def test_cli_scm_chronos_backend(monkeypatch, tmp_path):
     from normet.app.cli import _build_cli
 
     runner = CliRunner()
-    assert "chronos" in runner.invoke(_build_cli(), ["scm", "--help"]).output
+    assert "chronos" in runner.invoke(_build_cli(), ["scm", "run", "--help"]).output
 
     panel = tmp_path / "panel.csv"
     dates = pd.date_range("2024-01-01", periods=10, freq="D")
@@ -1100,6 +1138,7 @@ def test_cli_scm_chronos_backend(monkeypatch, tmp_path):
         _build_cli(),
         [
             "scm",
+            "run",
             str(panel),
             "--treated",
             "T",
@@ -1117,11 +1156,7 @@ def test_cli_scm_chronos_backend(monkeypatch, tmp_path):
 
 @needs_click
 def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_path):
-    """`scm --backend bayes` forwards the draws and echoes the convergence check.
-
-    The simplex fit's bands are only as good as the chain, so the command
-    prints r_hat, divergences and the convergence verdict beside the file.
-    """
+    """`scm run --backend bayes` forwards the draws and echoes the convergence check."""
     import pandas as pd
     from click.testing import CliRunner
 
@@ -1129,7 +1164,7 @@ def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_pa
     from normet.app.cli import _build_cli
 
     runner = CliRunner()
-    assert "bayes" in runner.invoke(_build_cli(), ["scm", "--help"]).output
+    assert "bayes" in runner.invoke(_build_cli(), ["scm", "run", "--help"]).output
 
     panel = tmp_path / "panel.csv"
     dates = pd.date_range("2024-01-01", periods=10, freq="D")
@@ -1169,6 +1204,7 @@ def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_pa
         _build_cli(),
         [
             "scm",
+            "run",
             str(panel),
             "--treated",
             "T",
@@ -1190,12 +1226,11 @@ def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_pa
     frame = pd.read_csv(out_csv)
     assert {"observed", "synthetic_low", "synthetic_high"} <= set(frame.columns)
 
-    # The draws dial belongs to the Bayesian fit alone: another backend that
-    # accepts it silently would suggest it did something with it.
     refused = runner.invoke(
         _build_cli(),
         [
             "scm",
+            "run",
             str(panel),
             "--treated",
             "T",
@@ -1215,11 +1250,7 @@ def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_pa
 
 @needs_click
 def test_cli_select_donors_removes_the_named_weather(monkeypatch, tmp_path):
-    """`select-donors` correlates by default and forwards the weather columns.
-
-    A misspelt column is refused rather than silently ranking on the raw outcome,
-    and the embedding ranking refuses weather columns it would not use.
-    """
+    """`scm select-donors` correlates by default and forwards the weather columns."""
     import pandas as pd
     from click.testing import CliRunner
 
@@ -1258,6 +1289,7 @@ def test_cli_select_donors_removes_the_named_weather(monkeypatch, tmp_path):
     r = runner.invoke(
         _build_cli(),
         [
+            "scm",
             "select-donors",
             str(panel),
             "--treated",
@@ -1285,6 +1317,7 @@ def test_cli_select_donors_removes_the_named_weather(monkeypatch, tmp_path):
     unused = runner.invoke(
         _build_cli(),
         [
+            "scm",
             "select-donors",
             str(panel),
             "--treated",
@@ -1305,6 +1338,7 @@ def test_cli_select_donors_removes_the_named_weather(monkeypatch, tmp_path):
     absent = runner.invoke(
         _build_cli(),
         [
+            "scm",
             "select-donors",
             str(panel),
             "--treated",
@@ -1323,7 +1357,7 @@ def test_cli_select_donors_removes_the_named_weather(monkeypatch, tmp_path):
 
 @needs_click
 def test_cli_scm_donut_refits_across_the_radii(monkeypatch, tmp_path):
-    """`scm-donut` parses the radii and forwards the estimator dials."""
+    """`scm donut` parses the radii and forwards the estimator dials."""
     import pandas as pd
     from click.testing import CliRunner
 
@@ -1362,7 +1396,8 @@ def test_cli_scm_donut_refits_across_the_radii(monkeypatch, tmp_path):
     r = CliRunner().invoke(
         _build_cli(),
         [
-            "scm-donut",
+            "scm",
+            "donut",
             str(panel),
             "--treated",
             "T",
@@ -1389,11 +1424,7 @@ def test_cli_scm_donut_refits_across_the_radii(monkeypatch, tmp_path):
 
 @needs_click
 def test_cli_honest_did_forwards_the_restriction_and_writes_the_grid(monkeypatch, tmp_path):
-    """`honest-did` forwards the restriction class and writes one row per M.
-
-    The engine is the library's own (the fake records the call and delegates),
-    so the written table is the real sensitivity grid.
-    """
+    """`scm honest-did` forwards the restriction class and writes one row per M."""
     import numpy as np
     import pandas as pd
     from click.testing import CliRunner
@@ -1424,6 +1455,7 @@ def test_cli_honest_did_forwards_the_restriction_and_writes_the_grid(monkeypatch
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "scm",
             "honest-did",
             str(fit),
             "--cutoff",
@@ -1465,54 +1497,34 @@ def test_cli_honest_did_forwards_the_restriction_and_writes_the_grid(monkeypatch
     ]
     assert table["M"].tolist() == [0.0, 0.5, 1.0]
 
-    # A table without the date column is a usage error, not a traceback.
     odd = tmp_path / "scm_odd.csv"
     pd.DataFrame({"when": dates, "observed": observed, "synthetic": synthetic}).to_csv(
         odd, index=False
     )
     bad = CliRunner().invoke(
         _build_cli(),
-        ["honest-did", str(odd), "--cutoff", "2023-01-31", "--out", str(tmp_path / "x.csv")],
+        ["scm", "honest-did", str(odd), "--cutoff", "2023-01-31", "--out", str(tmp_path / "x.csv")],
     )
     assert bad.exit_code != 0
     assert "no 'date' column" in bad.output
 
 
 @needs_click
-def test_cli_world_model_saves_the_archive_for_the_rollout(monkeypatch, tmp_path):
-    """`world-model --model-out` writes the archive the rollout loads back."""
-    from pathlib import Path
-    from types import SimpleNamespace
-
+def test_cli_world_model_saves_the_archive_for_the_rollout(tmp_path):
+    """`do-all --engine world_model --model-out` writes the archive `physics rollout` loads."""
+    import numpy as np
     import pandas as pd
     from click.testing import CliRunner
 
-    import normet.world_model as world_model_pkg
     from normet.app.cli import _build_cli
 
-    dates = pd.date_range("2023-01-01", periods=40, freq="D")
+    rng = np.random.default_rng(7)
+    dates = pd.date_range("2023-01-01", periods=120, freq="h")
+    ws = rng.uniform(1.0, 6.0, 120)
     table = tmp_path / "table.csv"
-    pd.DataFrame({"date": dates, "value": 10.0, "ws": 2.0}).to_csv(table, index=False)
-
-    saved: dict[str, Path] = {}
-
-    class FakeModel:
-        def normalise(self, df, **kwargs):
-            frame = pd.DataFrame(
-                {"observed": 10.0, "normalised": 9.0, "factual": 9.0}, index=df.index
-            )
-            return SimpleNamespace(
-                df=frame,
-                species=["value"],
-                separability_gain={"rho_lb_reduction": 0.1},
-            )
-
-        def save(self, path):
-            Path(path).write_text("archive")
-            saved["path"] = Path(path)
-            return Path(path)
-
-    monkeypatch.setattr(world_model_pkg, "fit_world_model", lambda *args, **kwargs: FakeModel())
+    pd.DataFrame(
+        {"date": dates, "value": 20.0 * np.exp(-0.15 * ws) + rng.normal(0, 0.2, 120), "ws": ws}
+    ).to_csv(table, index=False)
 
     out = tmp_path / "normalised.csv"
     archive = tmp_path / "model.json.gz"
@@ -1520,11 +1532,13 @@ def test_cli_world_model_saves_the_archive_for_the_rollout(monkeypatch, tmp_path
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "world-model",
+            "do-all",
             str(table),
+            "--engine",
+            "world_model",
             "--target",
             "value",
-            "--met",
+            "--covariates",
             "ws",
             "--model-out",
             str(archive),
@@ -1535,7 +1549,7 @@ def test_cli_world_model_saves_the_archive_for_the_rollout(monkeypatch, tmp_path
         ],
     )
     assert res.exit_code == 0, res.output
-    assert saved["path"] == archive and archive.exists()
+    assert archive.exists()
     assert json.loads(summary.read_text())["model_path"] == str(archive)
     assert "model ->" in res.output
 
@@ -1610,7 +1624,8 @@ def test_cli_world_rollout_forwards_the_window_and_the_what_ifs(monkeypatch, tmp
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "world-rollout",
+            "physics",
+            "rollout",
             str(table),
             "--model",
             str(archive),
@@ -1670,7 +1685,8 @@ def test_cli_world_rollout_forwards_the_window_and_the_what_ifs(monkeypatch, tmp
     bad = CliRunner().invoke(
         _build_cli(),
         [
-            "world-rollout",
+            "physics",
+            "rollout",
             str(table),
             "--model",
             str(archive),
@@ -1728,7 +1744,8 @@ def test_cli_scm_staggered_forwards_each_units_cutoff(monkeypatch, tmp_path):
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "scm-staggered",
+            "scm",
+            "staggered",
             str(panel),
             "--treated",
             "T1,T2",
@@ -1770,7 +1787,8 @@ def test_cli_scm_staggered_forwards_each_units_cutoff(monkeypatch, tmp_path):
     bad = CliRunner().invoke(
         _build_cli(),
         [
-            "scm-staggered",
+            "scm",
+            "staggered",
             str(panel),
             "--treated",
             "T1,T2",
@@ -1835,7 +1853,8 @@ def test_cli_scm_screen_forwards_the_geometric_cuts(monkeypatch, tmp_path):
     r = CliRunner().invoke(
         _build_cli(),
         [
-            "scm-screen",
+            "scm",
+            "screen",
             str(panel),
             "--treated",
             "T",
@@ -1906,6 +1925,7 @@ def test_cli_prepare_panel_densifies_and_reports_the_ratio(monkeypatch, tmp_path
     r = CliRunner().invoke(
         _build_cli(),
         [
+            "scm",
             "prepare-panel",
             str(panel),
             "--treated",
@@ -1944,7 +1964,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
 
     runner = CliRunner()
     top_help = runner.invoke(_build_cli(), ["--help"]).output
-    for cmd in ("impute", "backtest", "events"):
+    for cmd in ("chronos", "audit", "analyse"):
         assert cmd in top_help
 
     idx = pd.date_range("2024-01-01", periods=60, freq="h")
@@ -2015,6 +2035,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     r_imp = runner.invoke(
         _build_cli(),
         [
+            "chronos",
             "impute",
             str(src),
             "--target",
@@ -2103,6 +2124,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     r_bt = runner.invoke(
         _build_cli(),
         [
+            "audit",
             "backtest",
             str(src),
             "--target",
@@ -2136,7 +2158,17 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     ev_iqr = tmp_path / "events_iqr.csv"
     r_ev_iqr = runner.invoke(
         _build_cli(),
-        ["events", str(ev_src), "--value-col", "PM2.5", "--method", "iqr", "--out", str(ev_iqr)],
+        [
+            "analyse",
+            "events",
+            str(ev_src),
+            "--value-col",
+            "PM2.5",
+            "--method",
+            "iqr",
+            "--out",
+            str(ev_iqr),
+        ],
     )
     assert r_ev_iqr.exit_code == 0, r_ev_iqr.output
     assert ev_iqr.exists()
@@ -2144,6 +2176,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     bad_ev = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "events",
             str(ev_src),
             "--value-col",
@@ -2183,6 +2216,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     r_ev_ch = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "events",
             str(ev_src),
             "--value-col",
@@ -2234,6 +2268,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
         _build_cli(),
         [
             "scm",
+            "run",
             str(panel),
             "--treated",
             "T",
@@ -2254,13 +2289,14 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
         _build_cli(),
         [
             "scm",
+            "run",
             str(panel),
             "--treated",
             "T",
             "--cutoff",
             "2024-01-06",
             "--backend",
-            "scm",
+            "ascm",
             "--model-path",
             str(ckpt_dir),
             "--out",
@@ -2287,17 +2323,20 @@ def test_cli_missing_required_options_return_usage_error(tmp_path):
     runner = CliRunner()
     cases = [
         (["do-all", str(src), "--out", out], "--target"),
-        (["decompose", str(src), "--out", out], "--target"),
-        (["deweather", str(src), "--met-vars", "ws", "--out", out], "--target"),
-        (["icn-decompose", str(src), "--met-vars", "ws", "--out", out], "--target"),
-        (["shapley-interactions", str(src), "--out", out], "--target"),
-        (["normalise-regime", str(src), "--precursors", "ws", "--out", out], "--target"),
-        (["impute", str(src), "--out", out], "--target"),
-        (["backtest", str(src), "--out", out], "--target"),
-        (["cv", str(src), "--out", out], "--target"),
-        (["events", str(src), "--out", out], "--value-col"),
-        (["scm", str(src), "--out", out], "--treated"),
-        (["scm", str(src), "--treated", "T", "--out", out], "--cutoff"),
+        (["analyse", "decompose", str(src), "--out", out], "--target"),
+        (
+            ["do-all", str(src), "--engine", "chronos", "--covariates", "ws", "--out", out],
+            "--target",
+        ),
+        (["chronos", "decompose", str(src), "--met-vars", "ws", "--out", out], "--target"),
+        (["analyse", "shapley", str(src), "--out", out], "--target"),
+        (["physics", "regime", str(src), "--precursors", "ws", "--out", out], "--target"),
+        (["chronos", "impute", str(src), "--out", out], "--target"),
+        (["audit", "backtest", str(src), "--out", out], "--target"),
+        (["audit", "cv", str(src), "--out", out], "--target"),
+        (["analyse", "events", str(src), "--out", out], "--value-col"),
+        (["scm", "run", str(src), "--out", out], "--treated"),
+        (["scm", "run", str(src), "--treated", "T", "--out", out], "--cutoff"),
     ]
     for argv, flag in cases:
         res = runner.invoke(_build_cli(), argv)
@@ -2368,11 +2407,13 @@ def test_cli_world_model_writes_species_blocks(tmp_path):
     result = CliRunner().invoke(
         _build_cli(),
         [
-            "world-model",
+            "do-all",
             str(csv),
+            "--engine",
+            "world_model",
             "--target",
             "no2,pm25",
-            "--met",
+            "--covariates",
             "ws,blh",
             "--n-samples",
             "5",
@@ -2398,7 +2439,8 @@ def test_cli_world_model_writes_species_blocks(tmp_path):
     assert "separability_gain" in data
 
     missing = CliRunner().invoke(
-        _build_cli(), ["world-model", str(csv), "--met", "ws", "--out", str(out)]
+        _build_cli(),
+        ["do-all", str(csv), "--engine", "world_model", "--covariates", "ws", "--out", str(out)],
     )
     assert missing.exit_code == 2
     assert "--target" in missing.output
@@ -2422,7 +2464,17 @@ def test_cli_trend_writes_its_summary(tmp_path):
     out = tmp_path / "trend.csv"
     result = CliRunner().invoke(
         _build_cli(),
-        ["trend", str(csv), "--value-col", "NO2", "--n-bootstrap", "100", "--out", str(out)],
+        [
+            "analyse",
+            "trend",
+            str(csv),
+            "--value-col",
+            "NO2",
+            "--n-bootstrap",
+            "100",
+            "--out",
+            str(out),
+        ],
     )
     assert result.exit_code == 0, result.output
     written = pd.read_csv(out)
@@ -2462,6 +2514,7 @@ def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
     result = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "trend",
             str(csv),
             "--value-col",
@@ -2479,6 +2532,7 @@ def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
     result = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "trend-breaks",
             str(csv),
             "--value-col",
@@ -2493,6 +2547,7 @@ def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
     result = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "trend-breaks",
             str(csv),
             "--value-col",
@@ -2511,6 +2566,7 @@ def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
     result = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "events",
             str(csv),
             "--value-col",
@@ -2528,6 +2584,7 @@ def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
     result = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "trend",
             str(plain),
             "--value-col",
@@ -2602,6 +2659,7 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
     rolling = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "rolling",
             str(csv),
             "--target",
@@ -2626,7 +2684,7 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
 
     pdp = runner.invoke(
         _build_cli(),
-        ["pdp", str(run_path), "--vars", "ws,nope", "--out", str(tmp_path / "pdp.csv")],
+        ["analyse", "pdp", str(run_path), "--vars", "ws,nope", "--out", str(tmp_path / "pdp.csv")],
     )
     assert pdp.exit_code == 0, pdp.output
     assert seen["pdp"]["var_list"] == ["ws"]  # the missing column is dropped
@@ -2636,6 +2694,7 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
     ale = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "pdp",
             str(run_path),
             "--kind",
@@ -2656,6 +2715,7 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
     unc = runner.invoke(
         _build_cli(),
         [
+            "analyse",
             "uncertainty",
             str(run_path),
             "--n-models",
@@ -2686,6 +2746,7 @@ def test_cli_benchmark_offers_the_interaction_dial(tmp_path):
     result = CliRunner().invoke(
         _build_cli(),
         [
+            "lab",
             "benchmark",
             "--family",
             "F6_interaction_dial",
@@ -2806,7 +2867,7 @@ def test_cli_calibration_bins_a_predictions_table(tmp_path):
     out = tmp_path / "calibration.csv"
     res = CliRunner().invoke(
         _build_cli(),
-        ["calibration", str(src), "--bins", "4", "--out", str(out)],
+        ["audit", "calibration", str(src), "--bins", "4", "--out", str(out)],
     )
     assert res.exit_code == 0, res.output
     curve = pd.read_csv(out)
@@ -2818,7 +2879,7 @@ def test_cli_calibration_bins_a_predictions_table(tmp_path):
 
     # A named column the table does not have is a usage error, not a KeyError.
     bad = CliRunner().invoke(
-        _build_cli(), ["calibration", str(src), "--predicted", "nope", "--out", str(out)]
+        _build_cli(), ["audit", "calibration", str(src), "--predicted", "nope", "--out", str(out)]
     )
     assert bad.exit_code == 2 and "nope" in bad.output
 
@@ -2899,7 +2960,8 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "chronos-pdp",
+            "chronos",
+            "pdp",
             str(src),
             "--target",
             "PM2.5",
@@ -3002,7 +3064,8 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "chronos-attention",
+            "chronos",
+            "attention",
             str(src),
             "--target",
             "PM2.5",
@@ -3048,7 +3111,8 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
     res = CliRunner().invoke(
         _build_cli(),
         [
-            "chronos-attention",
+            "chronos",
+            "attention",
             str(src),
             "--target",
             "PM2.5",
@@ -3135,6 +3199,7 @@ def test_cli_embed_sites_embeds_diagnoses_and_writes_its_folder(monkeypatch, tmp
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "chronos",
             "embed-sites",
             str(src),
             "--site-col",
@@ -4100,7 +4165,7 @@ def test_cli_interactions_write_their_matrices_beside_the_summary(monkeypatch, t
     out = tmp_path / "summary.csv"
     res = CliRunner().invoke(
         _build_cli(),
-        ["shapley-interactions", str(src), "--target", "y", "--out", str(out)],
+        ["analyse", "shapley", str(src), "--target", "y", "--out", str(out)],
     )
     assert res.exit_code == 0, res.output
     for name, expected in (
@@ -4112,12 +4177,13 @@ def test_cli_interactions_write_their_matrices_beside_the_summary(monkeypatch, t
         assert list(frame["feature"]) == labels
         assert frame.set_index("feature").loc["t2m", "ws"] == expected.loc["t2m", "ws"]
 
-    # `decompose --interactions` writes the same pair beside its summary.
+    # `analyse decompose --interactions` writes the same pair beside its summary.
     interactions = tmp_path / "interactions.csv"
     decomposition_out = tmp_path / "decomposition.csv"
     res = CliRunner().invoke(
         _build_cli(),
         [
+            "analyse",
             "decompose",
             str(src),
             "--target",

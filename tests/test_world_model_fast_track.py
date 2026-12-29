@@ -147,7 +147,10 @@ def files(tmp_path_factory):
     _record().to_csv(table, index=False)
     common = ["--target", "NO2", "--covariates", ",".join(COVARIATES), "--backend", "world_model"]
     _ok("train", table, *common, "--run-path", root / "model", "--out", root / "stats.csv")
-    _ok("do-all", table, *common, "--run-path", root / "all", "--out", root / "all.csv")
+    _ok(
+        "do-all", table, "--target", "NO2", "--covariates", ",".join(COVARIATES),
+        "--engine", "world_model", "--run-path", root / "all", "--out", root / "all.csv",
+    )  # fmt: skip
     return {"root": root, "table": table, "common": common, "run": root / "model.joblib"}
 
 
@@ -186,15 +189,15 @@ def test_the_number_of_draws_matters_only_to_monte_carlo(files, tmp_path):
         return pd.read_csv(tmp_path / name)["normalised"]
 
     pd.testing.assert_series_equal(series("a.csv"), series("b.csv", "--n-samples", "7"))
-    few = series("c.csv", "--method", "mc", "--n-samples", "7")
-    assert not np.allclose(few, series("d.csv", "--method", "mc", "--n-samples", "30"))
+    few = series("c.csv", "--integration", "mc", "--n-samples", "7")
+    assert not np.allclose(few, series("d.csv", "--integration", "mc", "--n-samples", "30"))
 
 
 @needs_click
 def test_the_command_line_refuses_what_the_model_cannot_do(files, tmp_path):
     held = _invoke("normalise", files["run"], "--out", tmp_path / "x.csv", "--resample-vars", "ws")
     assert held.exit_code == 2 and "temp cannot be held" in held.output
-    spread = _invoke("uncertainty", files["run"], "--out", tmp_path / "u.csv")
+    spread = _invoke("analyse", "uncertainty", files["run"], "--out", tmp_path / "u.csv")
     assert spread.exit_code == 2 and "world model" in spread.output
     assert not (tmp_path / "u.csv").exists()
 
@@ -203,16 +206,16 @@ def test_the_command_line_refuses_what_the_model_cannot_do(files, tmp_path):
 def test_the_other_steps_run_on_a_world_model(files, tmp_path):
     for method in ("emission", "meteorology"):
         _ok(
-            "decompose", files["table"], *files["common"], "--method", method,
+            "analyse", "decompose", files["table"], *files["common"], "--method", method,
             "--out", tmp_path / f"{method}.csv",
         )  # fmt: skip
     assert "emi_total" in pd.read_csv(tmp_path / "emission.csv").columns
     assert "met_total" in pd.read_csv(tmp_path / "meteorology.csv").columns
     _ok(
-        "rolling", files["table"], *files["common"], "--window-days", "14",
+        "analyse", "rolling", files["table"], *files["common"], "--window-days", "14",
         "--out", tmp_path / "rolling.csv",
     )  # fmt: skip
-    _ok("pdp", files["run"], "--out", tmp_path / "pdp.csv")
+    _ok("analyse", "pdp", files["run"], "--out", tmp_path / "pdp.csv")
     assert set(pd.read_csv(tmp_path / "pdp.csv")["variable"]) == {"ws", "temp"}
 
 

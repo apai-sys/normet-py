@@ -588,7 +588,7 @@ def build_tools(
     def decompose(method: str = "emission", n_samples: int | None = None, seed: int | None = None) -> str:
         """Decompose the series by time scale ('emission') or weather variable ('meteorology')."""
         table, (target, preds) = _table_path(ctx), _setup()
-        return _run_step("decompose", ["decompose", table, "--target", target, "--covariates", ",".join(preds), "--method", str(method or "emission"), "--out", "decomposition.csv"], [("--n-samples", n_samples), ("--seed", seed)], f"decompose {method}", "decomposition.csv", "decomposition", lambda p: tools.read_result(p, "decomposition"), "decomposition", "decompose", {"data": table}, lambda out: f"\nDecomposition table: {out}")
+        return _run_step("decompose", ["analyse", "decompose", table, "--target", target, "--covariates", ",".join(preds), "--method", str(method or "emission"), "--out", "decomposition.csv"], [("--n-samples", n_samples), ("--seed", seed)], f"decompose {method}", "decomposition.csv", "decomposition", lambda p: tools.read_result(p, "decomposition"), "decomposition", "decompose", {"data": table}, lambda out: f"\nDecomposition table: {out}")
 
     def propose_setup(target: str, predictors: list[str], reasons: str, confidence: float, change_if: str = "") -> str:
         """Recommend target and meteorological predictors as an interactive Apply card."""

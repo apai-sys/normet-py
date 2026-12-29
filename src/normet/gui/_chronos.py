@@ -15,12 +15,8 @@ BACKEND, QUANTILES, DEFAULT_SAMPLES = "chronos", (0.1, 0.25, 0.5, 0.75, 0.9), 8
 
 
 def normalize_backend(value: object) -> str:
-    """Map legacy Chronos backend spellings onto ``"chronos"``."""
-    return (
-        BACKEND
-        if str(value or "").strip().lower() in (BACKEND, "chronos-2", "chronos-3")
-        else str(value)
-    )
+    """Normalise Chronos backend casing to ``"chronos"``."""
+    return BACKEND if str(value or "").strip().lower() == BACKEND else str(value)
 
 
 def finetune_checkpoint() -> str:

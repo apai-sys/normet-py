@@ -18,7 +18,7 @@ from ._common import (
     _cfg_float,
     _cfg_from_opts,
     _cfg_int,
-    _finite_or_none,
+    _json_clean,
     _load_table,
     _merge_cli_over_yaml,
     _parse_model_config,
@@ -90,7 +90,7 @@ def _register_screening(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
-        "screen-aq",
+        "screen",
         "--target! --date-col --min-value:float --max-value:float --negative-action:ch=nan|clip|drop|keep --flatline-window:int --no-flatline:flag=0 --bounds --met-bounds:flag=0 --iqr-multiplier:float --group-col",
         OPT_OUT_DIR,
     )
@@ -199,7 +199,7 @@ def _register_features(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
-        "met-features",
+        "features",
         "--include-memory~:flag --include-stability~:flag --upper-temp@upper_temp_col --upper-height-m:float=100.0 --upper-pressure-hpa:float --surface-pressure-hpa:float=1013.25 --net-lw@net_lw_col --friction-velocity@friction_velocity_col --heating-base@heating_base_c:float=18.0 --cooling-base@cooling_base_c:float=24.0 --group-col --residence-tau-hours:float=12.0 --temp-unit:ch=auto|C|K=auto",
         OPT_OUT,
     )
@@ -247,7 +247,7 @@ def _register_cv(builder: CommandBuilder) -> None:
                 df_prep,
                 target="value",
                 covariates=feats,
-                backend=cfg.get("backend") or "flaml",
+                backend=cfg.get("backend") or "lightgbm",
                 n_splits=cfg.get("n_splits") or 5,
                 gap=cfg.get("gap") or 0,
                 model_config=_parse_model_config(cfg.get("model_config")),
@@ -260,88 +260,11 @@ def _register_cv(builder: CommandBuilder) -> None:
         click.echo(f"[cv] wrote {cfg['out_path']}")
 
 
-def _register_climate(builder: CommandBuilder) -> None:
+def _register_tails(builder: CommandBuilder) -> None:
     click = builder.click
 
-    def _json_clean(obj: Any) -> Any:
-        import numpy as np
-
-        if isinstance(obj, dict):
-            return {str(k): _json_clean(v) for k, v in obj.items()}
-        if isinstance(obj, (list, tuple)):
-            return [_json_clean(v) for v in obj]
-        if isinstance(obj, (bool, np.bool_)):
-            return bool(obj)
-        if isinstance(obj, (int, np.integer)):
-            return int(obj)
-        if isinstance(obj, (float, np.floating)):
-            return _finite_or_none(float(obj))
-        if isinstance(obj, pd.Timestamp):
-            return obj.isoformat()
-        return obj
-
     @builder.command(
-        "climate-penalty",
-        "--target~ --covariates~ --resample-vars --static-start~ --static-end~ --shifting-years:int --stratify-by --backend --train-fraction:float --embargo:int --n-samples:int --sampling:ch=iid|balanced --model-config --seed:int --n-cores:int --trends-out:out --summary@summary_path:out",
-        OPT_OUT_CFG,
-    )
-    def climate_penalty_cmd(input: Path, **opts: Any) -> None:
-        from ... import do_all
-        from ...core.specs import ReferenceClimateSpec, TreeEngineSpec
-
-        cfg = _cfg_from_opts(opts)
-        target = _require_option(cfg, "target", "--target")
-        covs = _split_csv(_require_option(cfg, "covariates", "--covariates")) or []
-        static_start = _require_option(cfg, "static_start", "--static-start")
-        static_end = _require_option(cfg, "static_end", "--static-end")
-        strata = _split_csv(cfg.get("stratify_by"))
-        raw_cores = cfg.get("n_cores")
-        n_cores = int(raw_cores) if raw_cores is not None and int(raw_cores) > 0 else None
-        climate_spec = ReferenceClimateSpec(
-            mode="dual_climate_penalty",
-            static_window=(str(static_start), str(static_end)),
-            shifting_window_years=_cfg_int(cfg, "shifting_years", 1),
-            stratify_by=tuple(strata) if strata else None,
-        )
-        engine_spec = TreeEngineSpec(
-            backend=str(cfg.get("backend") or "lightgbm"),
-            n_samples=_cfg_int(cfg, "n_samples", 200),
-            model_config=_parse_model_config(cfg.get("model_config")),
-        )
-        do_kw: dict[str, Any] = {
-            "covariates": covs,
-            "variables_resample": _split_csv(cfg.get("resample_vars")),
-            "train_fraction": _cfg_float(cfg, "train_fraction", 0.8),
-            "embargo": _cfg_int(cfg, "embargo", 1),
-            "seed": _cfg_int(cfg, "seed", _SEED),
-            "n_cores": n_cores,
-            "climate_spec": climate_spec,
-            "engine_spec": engine_spec,
-        }
-        if cfg.get("sampling"):
-            do_kw["sampling"] = str(cfg["sampling"])
-        dual, _, _ = do_all(_load_table(input), target, **do_kw)
-        out_p = Path(cfg["out_path"])
-        _save_table(dual.rename_axis("date").reset_index(), out_p)
-        cp = dict(dual.attrs.get("climate_penalty") or {})
-        if cfg.get("trends_out") and isinstance(cp.get("trends"), dict):
-            trends_df = (
-                pd.DataFrame.from_dict(cp["trends"], orient="index")
-                .rename_axis("component")
-                .reset_index()
-            )
-            _save_table(trends_df, Path(cfg["trends_out"]))
-        if cfg.get("summary_path"):
-            _write_json(Path(cfg["summary_path"]), _json_clean(cp), newline=True)
-        ratio = cp.get("climate_offset_ratio")
-        ratio_txt = "n/a" if ratio is None else f"{100 * float(ratio):.1f}%"
-        click.echo(
-            f"[climate-penalty] {len(dual):,} rows -> {out_p}; "
-            f"offset_ratio={ratio_txt}, dominant={cp.get('climate_penalty_dominant')}"
-        )
-
-    @builder.command(
-        "tail-extremes",
+        "tails",
         "--draw-cols --date-col --tail-method:ch=mixture_quantile|wasserstein_barycenter|pot_gpd --period:ch=year|season --threshold --pollutant --calibration-end --pot-quantile:float --min-hours-per-day:int --n-samples:int --seed:int --summary@summary_path:out",
         OPT_OUT_CFG,
     )

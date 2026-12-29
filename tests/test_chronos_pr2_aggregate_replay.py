@@ -792,6 +792,7 @@ def test_cli_backtest_aggregate_vintage_and_manifest(
     result = runner.invoke(
         cli,
         [
+            "audit",
             "backtest",
             str(data_csv),
             "--target",

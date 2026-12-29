@@ -166,10 +166,11 @@ def test_jobs_run_queue_and_record(tmp_path, scm_panel):
     store = JobStore(home=str(tmp_path))
     data = tmp_path / "panel.csv"
     scm_panel.to_csv(data, index=False)
-    argv = ["scm", str(data), "--treated", "T", "--cutoff", "2023-05-01", "--out", "scm.csv"]
+    argv = ["scm", "run", str(data), "--treated", "T", "--cutoff", "2023-05-01", "--out", "scm.csv"]
     first = store.submit("scm", argv, label="one")
     second = store.submit(
-        "scm", ["scm", str(data), "--treated", "nope", "--cutoff", "2023-05-01", "--out", "x.csv"]
+        "scm",
+        ["scm", "run", str(data), "--treated", "nope", "--cutoff", "2023-05-01", "--out", "x.csv"],
     )
     assert second["state"] == "queued" and second["ahead"] == 1
     done = store.wait(first["id"], timeout=120)
@@ -335,8 +336,8 @@ def test_start_tools_check_their_arguments(tools, tmp_path):
         log_transform=True,
         n_samples=3,
     )
-    assert "job-dw" in msg and "deweather" in msg
-    assert "--method icn" in msg and "--estimate" not in msg
+    assert "job-dw" in msg and "do-all" in msg and "--engine chronos" in msg
+    assert "--chronos-mode icn" in msg and "--estimate" not in msg
     assert "--log-transform" in msg and "--out normalised.csv" in msg
 
     df = _normalised(24 * 40).reset_index(names="date")
@@ -367,9 +368,10 @@ def test_world_model_start_and_reading(tools, tmp_path):
         paired=False,
     )
     assert "job-wm" in msg and "world_model" in msg
-    assert "--target NO2,PM2.5" in msg and "--met ws,blh" in msg
+    assert "--engine world_model" in msg
+    assert "--target NO2,PM2.5" in msg and "--covariates ws,blh" in msg
     assert "--met-head linear" in msg and "--n-samples 7" in msg
-    assert "--unpaired" in msg and "--summary world_model_summary.json" in msg
+    assert "--no-paired" in msg and "--summary world_model_summary.json" in msg
 
     n = 24 * 3
     idx = pd.date_range("2023-01-01", periods=n, freq="h")
@@ -482,7 +484,9 @@ def test_every_mcp_tool_takes_its_tools_methods_signature(tools, monkeypatch):
             "normet_start_do_all", {"example": "my1", "target": "value", "covariates": ["ws", "wd"]}
         )
     )
-    assert seen["argv"][0] == "do-all" and seen["argv"][4:6] == ["--covariates", "ws,wd"]
+    assert seen["argv"][0] == "do-all"
+    assert "--covariates" in seen["argv"]
+    assert seen["argv"][seen["argv"].index("--covariates") + 1] == "ws,wd"
 
 
 # -- the trend ------------------------------------------------------------------------

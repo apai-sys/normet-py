@@ -253,12 +253,15 @@ def test_wrong_engine_kind() -> None:
 
 
 def test_legacy_chronos_mode_and_schema_order() -> None:
-    cfg = SingleConfig(backend="chronos-3", covariates=["custom", "ws"])
+    cfg = SingleConfig(backend="chronos", covariates=["custom", "ws"])
     schema, _, engine = cfg.to_specs()
     assert schema.inferred and schema.variables_resample == ("custom", "ws")
     assert isinstance(engine, ICNEngineSpec) and engine.chronos_mode == "deweather"
     assert replace(cfg, model_config={"method": "icn"}).to_specs()[2].chronos_mode == "icn"
     assert cfg.n_samples is None and cfg.variables_resample is None
+    for old_alias in ("chronos-2", "chronos-3"):
+        with pytest.raises(ConfigError, match="Invalid ICN backend"):
+            ICNEngineSpec(backend=old_alias)
 
 
 @pytest.mark.parametrize("route", ["tree", "crossfit", "dml", "world_model"])

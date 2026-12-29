@@ -227,24 +227,24 @@ Represent undefined direction during still air as missing.
 ## Reproducing and inspecting a run
 
 For a standard fit, Python, `normet do-all`, `normet normalise`, the Qt panel
-and the MCP do-all tool use the same method names. `quantized` is an alias
-for `fast`. Use `n_anchors=0` to disable the correction. Tree quadrature
+and the MCP do-all tool share the canonical integration routes (`auto`,
+`exact`, `fast`, `mc`); in Python, `quantized` remains accepted as a legacy
+alias for `fast`. Use `n_anchors=0` to disable the correction. Tree quadrature
 settings do not apply to the world model. Its deterministic integration is
 reported as `world_quadrature` with `n_quad` nodes. For tree
 and world models alike, `do_all` returns two series. `normalised` is the
 model's level with the weather averaged out: read trends and cycles from it.
 `paired` puts each hour's own residual back: read events from it, because a
 model follows a sudden change only as far as its time features let it. Pass
-`paired=False` or `--no-paired` (`--unpaired` in the `world-model` command)
-to leave the column out. `nm.normalise` adds it to a fitted model's output
-with `paired=True`.
+`paired=False` or `--no-paired` to leave the column out. `nm.normalise` adds
+it to a fitted model's output with `paired=True`.
 
 ```bash
-normet do-all air.csv --target NO2 --covariates ws,temp,hour --backend lightgbm \
-  --split-method blocked --embargo 24 --method fast --n-anchors 24 \
+normet do-all air.csv --target NO2 --covariates ws,temp,hour --tree-backend lightgbm \
+  --split-method blocked --embargo 24 --integration fast --n-anchors 24 \
   --out normalised.csv --run-path fit
-normet inspect-run fit.joblib
-normet inspect-run normalised.csv
+normet lab inspect-run fit.joblib
+normet lab inspect-run normalised.csv
 ```
 
 The inspection command and `nm.inspect_run("fit")` read the JSON manifest

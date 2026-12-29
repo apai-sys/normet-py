@@ -17,7 +17,11 @@ from ._common import (
     _cfg_from_opts,
     _cfg_int,
     _finite_or_none,
+    _json_clean,
+    _load_pool,
     _load_table,
+    _parse_model_config,
+    _pool_record,
     _require_option,
     _save_table,
     _split_csv,
@@ -128,99 +132,238 @@ def _register_benchmark(builder: CommandBuilder) -> None:
             click.echo(f"  {it['group']}: {it['method']} (NRMSE {nr} %, event recovery {rc} %)")
 
 
-def _register(builder: CommandBuilder) -> None:
+def _parse_wm_background(raw: Any, click: Any) -> float | str | dict[str, Any] | None:
+    if raw is None or isinstance(raw, dict):
+        return raw
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    txt = str(raw).strip()
+    if not txt or txt.lower() in ("none", "off"):
+        return None
+    if txt.lower() in ("auto", "quantile"):
+        return txt.lower()
+    if txt.startswith("{"):
+        if not isinstance(parsed := json.loads(txt), dict):
+            raise click.UsageError("--background JSON must be a mapping.")
+        return parsed
+    try:
+        return float(txt)
+    except ValueError as exc:
+        raise click.UsageError(
+            "--background must be 'auto', 'quantile', a number, or a JSON mapping."
+        ) from exc
+
+
+def _run_world_model_do_all(input_path: Path, cfg: dict[str, Any], click: Any) -> None:
+    from ... import do_all, make_run, save_run
+    from ...core.exceptions import ConfigError
+    from ...core.specs import ReferenceClimateSpec
+
+    targets = _split_csv(_require_option(cfg, "target", "--target")) or []
+    covs = _split_csv(_require_option(cfg, "covariates", "--covariates")) or []
+    if not targets:
+        raise click.UsageError("--target must name at least one column")
+    if not covs:
+        raise click.UsageError("--covariates must name at least one column")
+    mcfg = dict(_parse_model_config(cfg.get("model_config")) or {})
+    explicit_wm: dict[str, Any] = {}
+    if cfg.get("met_head") is not None:
+        explicit_wm["met_head"] = str(cfg["met_head"])
+    if cfg.get("wm_backend") is not None:
+        explicit_wm["backend"] = str(cfg["wm_backend"])
+    if cfg.get("met_interactions"):
+        explicit_wm["met_interactions"] = True
+    if cfg.get("background") is not None:
+        explicit_wm["background"] = _parse_wm_background(cfg["background"], click)
+    if cfg.get("bg_quantile") is not None:
+        explicit_wm["bg_quantile"] = float(cfg["bg_quantile"])
+    for k, v in explicit_wm.items():
+        if k in mcfg and mcfg[k] != v:
+            raise click.UsageError(f"--{k.replace('_', '-')} conflicts with --model-config[{k!r}]")
+        mcfg[k] = v
+    df = _load_table(input_path)
+    variables = _split_csv(cfg.get("resample_vars")) or _split_csv(cfg.get("variables_resample"))
+    pool_df = None
+    pool_record: dict[str, Any] = {}
+    if cfg.get("resample_data"):
+        pp = Path(cfg["resample_data"])
+        drawn = variables or [
+            c for c in covs if c not in ("date_unix", "day_julian", "weekday", "hour")
+        ]
+        pool_df, dropped = _load_pool(pp, drawn, "do-all")
+        pool_record = _pool_record(pp, pool_df, dropped)
+    climate_spec = None
+    if cfg.get("climate") == "static" and cfg.get("static_start"):
+        climate_spec = ReferenceClimateSpec(
+            mode="static_climatology",
+            static_window=(str(cfg["static_start"]), str(cfg["static_end"])),
+        )
+    seed = _cfg_int(cfg, "seed", _SEED)
+    do_kw: dict[str, Any] = {
+        "engine": "world_model",
+        "covariates": covs,
+        "variables_resample": variables,
+        "model_config": mcfg or None,
+        "n_samples": int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
+        "paired": cfg.get("paired"),
+        "integration": cfg.get("integration"),
+        "resample_df": pool_df,
+        "split_method": cfg.get("split_method"),
+        "train_fraction": float(cfg["train_fraction"])
+        if cfg.get("train_fraction") is not None
+        else None,
+        "embargo": int(cfg["embargo"]) if cfg.get("embargo") is not None else None,
+        "climate_spec": climate_spec,
+        "seed": seed,
+        "verbose": True,
+    }
+    try:
+        out, model, df_prep = do_all(
+            df=df,
+            target=targets if len(targets) > 1 else targets[0],
+            **{k: v for k, v in do_kw.items() if v is not None},
+        )
+    except ConfigError as exc:
+        raise click.UsageError(str(exc)) from exc
+    arc = make_run(
+        result=out,
+        model=model,
+        df_prep=df_prep,
+        df=df,
+        kind="do_all",
+        config={**cfg, "engine": "world_model", "backend": "world_model"},
+        seed=seed,
+        extra=pool_record or None,
+    )
+    out_p = Path(cfg["out_path"])
+    _save_table(out.rename_axis("date").reset_index(), out_p, metadata=arc.metadata)
+    mp = str(model.save(Path(cfg["model_out"]))) if cfg.get("model_out") else None
+    if cfg.get("run_path"):
+        paths = save_run(arc, cfg["run_path"])
+        click.echo(f"[do-all:world_model] archived run → {paths['artifact']}")
+    gain = {
+        k: float(v)
+        for k, v in (
+            model.audit(df_prep, nonlinear=False).get("separability_gain") or {}
+            if hasattr(model, "audit")
+            else {}
+        ).items()
+    }
+    wm_meta = dict(out.attrs.get("normalise_integration") or {})
+    wm_cfg = getattr(model, "config", None)
+    summary: dict[str, Any] = {
+        "species": list(getattr(model, "_species", targets)),
+        "met_vars": list(getattr(model, "_met_cols", covs)),
+        "rows": int(len(out)),
+        "met_head": getattr(wm_cfg, "met_head", mcfg.get("met_head", "gam")),
+        "backend": getattr(wm_cfg, "backend", mcfg.get("backend", "separable")),
+        "integration": cfg.get("integration") or "auto",
+        "normalise_integration": wm_meta.get("route"),
+        "met_interactions": getattr(wm_cfg, "met_interactions", "auto"),
+        "background": getattr(wm_cfg, "background", None),
+        "bg_quantile": float(getattr(wm_cfg, "bg_quantile", 0.05)),
+        "n_samples": _cfg_int(cfg, "n_samples", 100),
+        "paired": cfg.get("paired") is not False,
+        "separability_gain": gain,
+        **({"model_path": mp} if mp is not None else {}),
+    }
+    if (bg_arr := getattr(model, "_bg_offset", None)) is not None and len(bg_arr) == len(
+        summary["species"]
+    ):
+        summary["bg_offset"] = {
+            s: float(b) for s, b in zip(summary["species"], bg_arr, strict=True)
+        }
+    if cfg.get("summary_path"):
+        _write_json(Path(cfg["summary_path"]), _json_clean(summary), newline=True)
+    click.echo(
+        f"[do-all:world_model] {len(summary['species'])} species × {len(out):,} rows → {out_p}; "
+        f"rho_lb_reduction {gain.get('rho_lb_reduction', float('nan')):+.3f}"
+        + (f"; model -> {mp}" if mp else "")
+    )
+
+
+def _run_shock_ssm_do_all(input_path: Path, cfg: dict[str, Any], click: Any) -> None:
+    from ...core.exceptions import ConfigError
+    from ...world_model.shock_ssm import ShockSSMConfig, ShockSSMWorldModel
+
+    target = _require_option(cfg, "target", "--target")
+    met_vars = _split_csv(_require_option(cfg, "covariates", "--covariates")) or []
+    if not met_vars:
+        raise click.UsageError("--covariates must name at least one meteorological column")
+    mcfg = dict(_parse_model_config(cfg.get("model_config")) or {})
+    if cfg.get("met_head") is not None:
+        if "met_head" in mcfg and str(mcfg["met_head"]) != str(cfg["met_head"]):
+            raise click.UsageError("--met-head conflicts with --model-config['met_head']")
+        met_head = str(cfg["met_head"])
+    else:
+        met_head = str(mcfg.get("met_head") or "gam")
+    if met_head not in ("gam", "tree"):
+        raise click.UsageError(
+            f"--engine shock_ssm supports --met-head gam or tree, got {met_head!r}"
+        )
+    ssm_kw: dict[str, Any] = {
+        **mcfg,
+        "train_size": int(cfg["train_size"])
+        if cfg.get("train_size") is not None
+        else mcfg.get("train_size"),
+        "embargo": _cfg_int(cfg, "embargo", int(mcfg.get("embargo", 1))),
+        "transform": cfg.get("transform") or mcfg.get("transform", "log"),
+        "met_head": met_head,
+        "allow_gaps": not bool(cfg.get("no_gaps"))
+        if cfg.get("no_gaps") is not None
+        else bool(mcfg.get("allow_gaps", True)),
+        "n_knots": _cfg_int(cfg, "n_knots", int(mcfg.get("n_knots", 4))),
+        "rounds": _cfg_int(cfg, "rounds", int(mcfg.get("rounds", 3))),
+        "lambda_1": float(cfg["lambda_1"])
+        if cfg.get("lambda_1") is not None
+        else mcfg.get("lambda_1"),
+        "lambda_2": float(cfg["lambda_2"])
+        if cfg.get("lambda_2") is not None
+        else mcfg.get("lambda_2"),
+        "n_boot": _cfg_int(cfg, "n_boot", int(mcfg.get("n_boot", 499))),
+        "seed": _cfg_int(cfg, "seed", int(mcfg.get("seed", 42))),
+    }
+    try:
+        ssm_cfg = ShockSSMConfig(**ssm_kw)
+        res = (
+            ShockSSMWorldModel(ssm_cfg)
+            .fit(_load_table(input_path), target, met_vars)
+            .normalise(paired=cfg.get("paired") is not False)
+        )
+    except (ConfigError, TypeError) as exc:
+        raise click.UsageError(str(exc)) from exc
+    out_p = Path(cfg["out_path"])
+    _save_table(res.df.rename_axis("date").reset_index(), out_p)
+    if cfg.get("events_out"):
+        _save_table(res.events, Path(cfg["events_out"]))
+    if cfg.get("states_out"):
+        _save_table(res.states.rename_axis("date").reset_index(), Path(cfg["states_out"]))
+    if cfg.get("summary_path"):
+        _write_json(
+            Path(cfg["summary_path"]),
+            _json_clean(
+                {
+                    "target": target,
+                    "met_vars": met_vars,
+                    "rows": int(len(res.df)),
+                    "n_events": int(len(res.events)),
+                    "metadata": dict(res.metadata),
+                    "events": res.events.to_dict("records"),
+                }
+            ),
+            newline=True,
+        )
+    click.echo(
+        f"[do-all:shock_ssm] {len(res.df):,} rows, {len(res.events)} event(s) "
+        f"(met_head={ssm_cfg.met_head}, missing={res.metadata['n_missing_steps']}) -> {out_p}"
+    )
+
+
+def _register_rollout(builder: CommandBuilder) -> None:
     click = builder.click
 
     @builder.command(
-        "world-model",
-        "--target@targets~ --met@met_vars~ --met-head:ch=gam|linear|poly|tree --model-backend@wm_backend:ch=separable|torch --n-samples:int --method@wm_method:ch=auto|exact|mc --met-interactions:flag --background --bg-quantile:float --unpaired:flag --seed:int",
-        OPT_OUT,
-        "--summary@summary_path:out --model-out:out",
-        OPT_CFG,
-    )
-    def world_model_cmd(input: Path, **opts: Any) -> None:
-        from ...world_model import WorldModelConfig, fit_world_model
-
-        cfg = _cfg_from_opts(opts)
-        targets, met_vars = (
-            _split_csv(_require_option(cfg, "targets", "--target")) or [],
-            _split_csv(_require_option(cfg, "met_vars", "--met")) or [],
-        )
-        if not targets:
-            raise click.UsageError("--target must name at least one column")
-        if not met_vars:
-            raise click.UsageError("--met must name at least one column")
-
-        def _pbg(raw: Any) -> float | str | dict[str, Any] | None:
-            if raw is None or isinstance(raw, dict):
-                return raw
-            if isinstance(raw, (int, float)):
-                return float(raw)
-            txt = str(raw).strip()
-            if not txt or txt.lower() in ("none", "off"):
-                return None
-            if txt.lower() in ("auto", "quantile"):
-                return txt.lower()
-            if txt.startswith("{"):
-                if not isinstance(parsed := json.loads(txt), dict):
-                    raise click.UsageError("--background JSON must be a mapping.")
-                return parsed
-            try:
-                return float(txt)
-            except ValueError as exc:
-                raise click.UsageError(
-                    "--background must be 'auto', 'quantile', a number, or a JSON mapping."
-                ) from exc
-
-        df, wm_method = _load_table(input), str(cfg.get("wm_method") or "auto")
-        config = WorldModelConfig(
-            met_head=str(cfg.get("met_head") or "gam"),
-            backend=str(cfg.get("wm_backend") or "separable"),
-            met_interactions=True if cfg.get("met_interactions") else "auto",
-            background=_pbg(cfg.get("background")),
-            bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05),
-            seed=_cfg_int(cfg, "seed", _SEED),
-        )
-        model = fit_world_model(df, targets, met_vars, config=config)
-        res = model.normalise(
-            df,
-            n_samples=_cfg_int(cfg, "n_samples", 100),
-            paired=not bool(cfg.get("unpaired")),
-            seed=_cfg_int(cfg, "seed", _SEED),
-            method=wm_method,
-        )
-        _save_table(res.df.rename_axis("date").reset_index(), Path(cfg["out_path"]))
-        mp = str(model.save(Path(cfg["model_out"]))) if cfg.get("model_out") else None
-        gain = {k: float(v) for k, v in res.separability_gain.items()}
-        summary: dict[str, Any] = {
-            "species": list(res.species),
-            "met_vars": met_vars,
-            "rows": int(len(res.df)),
-            "met_head": config.met_head,
-            "backend": config.backend,
-            "method": wm_method,
-            "normalise_integration": getattr(res, "integration", None),
-            "met_interactions": config.met_interactions,
-            "background": config.background,
-            "bg_quantile": float(config.bg_quantile),
-            "n_samples": _cfg_int(cfg, "n_samples", 100),
-            "paired": not bool(cfg.get("unpaired")),
-            "separability_gain": gain,
-            **({"model_path": mp} if mp is not None else {}),
-        }
-        if (bg_arr := getattr(model, "_bg_offset", None)) is not None and len(bg_arr) == len(
-            res.species
-        ):
-            summary["bg_offset"] = {s: float(b) for s, b in zip(res.species, bg_arr, strict=True)}
-        if cfg.get("summary_path"):
-            _write_json(Path(cfg["summary_path"]), summary, newline=True)
-        click.echo(
-            f"[world-model] {len(res.species)} species × {len(res.df):,} rows → {cfg['out_path']}; rho_lb_reduction {gain.get('rho_lb_reduction', float('nan')):+.3f}"
-            + (f"; model -> {mp}" if mp else "")
-        )
-
-    @builder.command(
-        "world-rollout",
+        "rollout",
         "--model@model_path!:ex --start! --end! --scenario@scenario_path:ex",
         click.option("--shift", "shifts", multiple=True, metavar="COL=+VAL|*VAL"),
         "--disturbance-scale:float",
@@ -333,77 +476,4 @@ def _register(builder: CommandBuilder) -> None:
             )
         click.echo(
             f"[world-rollout] {len(rollout.species)} species × {int(m['n_steps'])} steps → {cfg['out_path']}; {m['primary_species']} mean diff={m['mean_diff']:+.3f} ({m['pct_change']:+.1f} %)"
-        )
-
-    @builder.command(
-        "shock-ssm",
-        "--target~ --met@met_vars~ --met-head:ch=gam|tree --transform:ch=log|identity --train-size:int --embargo:int --no-gaps:flag=0 --n-knots:int --rounds:int --lambda-1:float --lambda-2:float --n-boot:int --unpaired:flag --seed:int --events-out:out --states-out:out --summary@summary_path:out",
-        OPT_OUT,
-        OPT_CFG,
-    )
-    def shock_ssm_cmd(input: Path, **opts: Any) -> None:
-        from ...world_model.shock_ssm import ShockSSMConfig, ShockSSMWorldModel
-
-        cfg = _cfg_from_opts(opts)
-        target = _require_option(cfg, "target", "--target")
-        met_vars = _split_csv(_require_option(cfg, "met_vars", "--met")) or []
-        if not met_vars:
-            raise click.UsageError("--met must name at least one meteorological column")
-        ssm_cfg = ShockSSMConfig(
-            train_size=int(cfg["train_size"]) if cfg.get("train_size") is not None else None,
-            embargo=_cfg_int(cfg, "embargo", 1),
-            transform=cfg.get("transform") or "log",
-            met_head=cfg.get("met_head") or "gam",
-            allow_gaps=not bool(cfg.get("no_gaps")),
-            n_knots=_cfg_int(cfg, "n_knots", 4),
-            rounds=_cfg_int(cfg, "rounds", 3),
-            lambda_1=float(cfg["lambda_1"]) if cfg.get("lambda_1") is not None else None,
-            lambda_2=float(cfg["lambda_2"]) if cfg.get("lambda_2") is not None else None,
-            n_boot=_cfg_int(cfg, "n_boot", 499),
-            seed=_cfg_int(cfg, "seed", 42),
-        )
-        res = (
-            ShockSSMWorldModel(ssm_cfg)
-            .fit(_load_table(input), target, met_vars)
-            .normalise(paired=not bool(cfg.get("unpaired")))
-        )
-        out_p = Path(cfg["out_path"])
-        _save_table(res.df.rename_axis("date").reset_index(), out_p)
-        if cfg.get("events_out"):
-            _save_table(res.events, Path(cfg["events_out"]))
-        if cfg.get("states_out"):
-            _save_table(res.states.rename_axis("date").reset_index(), Path(cfg["states_out"]))
-        if cfg.get("summary_path"):
-            import numpy as np
-
-            def _clean(v: Any) -> Any:
-                if isinstance(v, pd.Timestamp):
-                    return v.isoformat()
-                if isinstance(v, (bool, np.bool_)):
-                    return bool(v)
-                if isinstance(v, (int, np.integer)):
-                    return int(v)
-                if isinstance(v, (float, np.floating)):
-                    return _finite_or_none(float(v))
-                return v
-
-            meta_json = {str(k): _clean(v) for k, v in res.metadata.items()}
-            events_json = [
-                {str(k): _clean(v) for k, v in row.items()} for row in res.events.to_dict("records")
-            ]
-            _write_json(
-                Path(cfg["summary_path"]),
-                {
-                    "target": target,
-                    "met_vars": met_vars,
-                    "rows": int(len(res.df)),
-                    "n_events": int(len(res.events)),
-                    "metadata": meta_json,
-                    "events": events_json,
-                },
-                newline=True,
-            )
-        click.echo(
-            f"[shock-ssm] {len(res.df):,} rows, {len(res.events)} event(s) "
-            f"(met_head={ssm_cfg.met_head}, missing={res.metadata['n_missing_steps']}) -> {out_p}"
         )
