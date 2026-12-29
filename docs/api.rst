@@ -149,3 +149,42 @@ data bindings, split, preprocessing, sampling and runtime options. An explicit
 keyword or a populated config field that disagrees with a specification
 raises ``ConfigError``. Keeping the original call without specifications
 preserves the legacy override rules.
+
+Atmospheric observations
+------------------------
+
+:class:`normet.core.dataset.AtmosphericDataset` is also available as
+``normet.AtmosphericDataset`` and ``normet.core.AtmosphericDataset``. The keys
+of ``species_units`` select the concentration columns. Use ``ug_m3``, ``ppb``
+or ``mol_m3`` for each. Supply ``schema`` for expert roles or let the frame
+constructor infer roles from ``met_cols``.
+
+.. code-block:: python
+
+   import normet as nm
+
+   data = nm.AtmosphericDataset.from_normet_df(
+       nm.datasets.load_my1(), site="MY1", species_units={"NO2": "ug_m3"},
+       met_cols=["ws", "wd", "temp", "atmos_pres"],
+   )
+   january = data.slice_time("2020-01-01", "2020-02-01")
+   frame = january.to_site_frame("MY1")
+   no2_mol_m3 = january.to_molar("NO2")
+
+Use ``from_panel_df`` for long tables. Provide datetimes or ISO 8601 strings
+in strictly increasing order at each site. Naive timestamps denote UTC.
+For local times, include the offset for each repeated hour. Missing cells
+remain NaN on the union of timestamps. ``slice_time(start, end)`` includes
+the start and excludes the end. ``select_sites(["B", "A"])`` preserves the
+requested order. Pass ``site_meta`` indexed by site, with ``lat``, ``lon``,
+``elevation_m`` and ``site_type``. Use ``footprint_cols`` for source regions
+and ``vertical_cols`` for column observations.
+
+Calling ``to_molar()`` converts the entire dataset. Built-in molar masses
+cover O3, NO2, NO, CO, SO2, NO3, HNO3, NH3, NH4 and SO4. For other mass
+concentrations supply ``molar_masses`` in g/mol keyed by species. For ppb
+mole fractions, pass
+``temperature_k`` and ``pressure_pa`` as scalars, arrays matching the time
+and site axes, or met column names in those units. The conversion uses
+the ideal gas law. The optional ``to_xarray()`` and ``from_xarray()`` bridge
+stores UTC times as datetime64 with a UTC attribute.

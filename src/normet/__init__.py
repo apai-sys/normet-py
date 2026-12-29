@@ -76,6 +76,7 @@ _PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
         "transport_adjusted_scm",
         "uncertainty_bands",
     ),
+    ".core.dataset": ("AtmosphericDataset",),
     ".core.exceptions": (
         "ConfigError",
         "DataError",
