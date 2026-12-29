@@ -45,6 +45,16 @@ from .events import (
     detect_events,
     hindsight_episode_counterfactual,
 )
+
+# PR-06
+from .feedback import (
+    AerosolFeedbackAudit,
+    ExogenousIVResult,
+    PartialIdBoundsResult,
+    audit_aerosol_feedback,
+    normalise_exogenous_iv,
+    partial_identification_bounds,
+)
 from .mediation import (
     PathConditionalResult,
     ThermalMediationAudit,
@@ -194,4 +204,11 @@ __all__ = [
     "pit_diagnostics",
     "calibration_curve",
     "pinball_loss",
+    # PR-06
+    "AerosolFeedbackAudit",
+    "ExogenousIVResult",
+    "PartialIdBoundsResult",
+    "audit_aerosol_feedback",
+    "normalise_exogenous_iv",
+    "partial_identification_bounds",
 ]
