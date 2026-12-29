@@ -7,6 +7,14 @@ from .chemistry import (
     normalise_regime_conditioned,
     ox_conservation_error,
 )
+
+# PR-07
+from .climate_extremes import (
+    ClimatePenaltyResult,
+    DistributionalTailResult,
+    decompose_climate_penalty,
+    normalise_distributional_tails,
+)
 from .decomposition import (
     MET_PHYSICAL_GROUPS,
     DecomposeConfig,
@@ -194,4 +202,9 @@ __all__ = [
     "pit_diagnostics",
     "calibration_curve",
     "pinball_loss",
+    # PR-07
+    "ClimatePenaltyResult",
+    "DistributionalTailResult",
+    "decompose_climate_penalty",
+    "normalise_distributional_tails",
 ]

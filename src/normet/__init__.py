@@ -120,6 +120,13 @@ _PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
         "WorldModelConfig",
         "fit_world_model",
     ),
+    # PR-07
+    ".analysis.climate_extremes": (
+        "ClimatePenaltyResult",
+        "DistributionalTailResult",
+        "decompose_climate_penalty",
+        "normalise_distributional_tails",
+    ),
 }
 
 # Second-tier, subpackage-level and experimental symbols, resolved lazily as
