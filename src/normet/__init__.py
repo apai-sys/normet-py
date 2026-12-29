@@ -364,6 +364,15 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "plot_separability_landscape",
         "regional_contribution_from_inversion",
     ),
+    # PR-06
+    ".analysis.feedback": (
+        "AerosolFeedbackAudit",
+        "ExogenousIVResult",
+        "PartialIdBoundsResult",
+        "audit_aerosol_feedback",
+        "normalise_exogenous_iv",
+        "partial_identification_bounds",
+    ),
 }
 
 _SUBPACKAGES: tuple[str, ...] = (
@@ -571,3 +580,13 @@ def _screen_donor_transport(*args: _Any, **kwargs: _Any) -> _pd.DataFrame:
 
 
 _hooks.screen_donor_transport = _screen_donor_transport
+
+
+# PR-06
+def _exogenous_iv_engine() -> _Engine:
+    from .analysis.feedback import _ExogenousIVEngine
+
+    return _ExogenousIVEngine()
+
+
+_register_engine("exogenous_iv", _exogenous_iv_engine)

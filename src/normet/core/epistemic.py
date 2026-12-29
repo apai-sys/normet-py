@@ -113,6 +113,12 @@ class DiagnosticSignals:
     challenger_agreement: float | None = None
     challenger_sign_consistent: bool | None = None
     challenger_routes: list[str] = field(default_factory=list)
+    # PR-06
+    feedback_collider_severity: Literal["low", "moderate", "high", "weak_iv"] | None = None
+    feedback_first_stage_f: float | None = None
+    feedback_first_stage_r2_oof: float | None = None
+    feedback_share: float | None = None
+    feedback_corrected: bool | None = None
 
     def __post_init__(self) -> None:
         for name, annotation in _SIGNAL_TYPES.items():
@@ -222,6 +228,8 @@ def extract_diagnostic_signals(
     cutoff: str | pd.Timestamp | None = None,
     run: Any = None,
     stats: Any = None,
+    # PR-06
+    feedback: Any = None,
     **profile: Any,
 ) -> DiagnosticSignals:
     """Collect named evidence. Never interpret training metrics as test scores."""
@@ -349,6 +357,16 @@ def extract_diagnostic_signals(
             data["scm_placebo_p_value"] = metrics["placebo"].get("p_value")
         scm_backend = scm_backend or metrics.get("backend") or metrics.get("scm_backend")
     data["scm_backend"] = scm_backend
+    # PR-06. Accept an audit, a corrected result or the nested diagnostic summary.
+    fb = _mapping(feedback if feedback is not None else diag.get("aerosol_feedback", diag))
+    if "first_stage_f" in fb:
+        data.update(
+            feedback_collider_severity=fb.get("collider_severity", fb.get("severity")),
+            feedback_first_stage_f=fb.get("first_stage_f"),
+            feedback_first_stage_r2_oof=fb.get("first_stage_r2_oof"),
+            feedback_share=fb.get("feedback_share"),
+            feedback_corrected=fb.get("point_identified"),
+        )
     return DiagnosticSignals(**{**data, **profile})
 
 
@@ -503,6 +521,40 @@ def evaluate_epistemic_audit(
         )
     elif s.eiv_severity in ("moderate", "high"):
         add("W_DIURNAL_EIV", "eiv", "Investigate nocturnal proxy leakage.", "eiv_severity")
+    # PR-06. A successful challenger does not change the primary series.
+    weak_iv = (
+        s.feedback_collider_severity == "weak_iv"
+        or (s.feedback_first_stage_f is not None and s.feedback_first_stage_f < 10)
+        or (s.feedback_first_stage_r2_oof is not None and s.feedback_first_stage_r2_oof < 0.15)
+    )
+    if weak_iv:
+        add(
+            "W_WEAK_EXOGENOUS_IV",
+            "feedback",
+            "Weak synoptic instruments preclude point identification. Report sensitivity bounds.",
+            "feedback_first_stage_f"
+            if s.feedback_first_stage_f is not None and s.feedback_first_stage_f < 10
+            else "feedback_first_stage_r2_oof",
+        )
+    if s.feedback_collider_severity in ("moderate", "high"):
+        add(
+            "W_TRAP3_COLLIDER_RISK",
+            "feedback",
+            "Concentration is associated with residual weather. Check the exclusion restriction.",
+            "feedback_collider_severity",
+        )
+        if s.feedback_collider_severity == "high" and (
+            weak_iv
+            or not s.feedback_corrected
+            or s.feedback_first_stage_f is None
+            or s.feedback_first_stage_r2_oof is None
+        ):
+            add(
+                "E_SEVERE_COLLIDER_UNCORRECTED",
+                "feedback",
+                "The reported series remains exposed to severe feedback bias.",
+                "feedback_collider_severity",
+            )
     if s.challenger_sign_consistent is False:
         add(
             "W_CHALLENGER_DISAGREE",

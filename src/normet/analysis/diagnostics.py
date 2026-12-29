@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.exceptions import ConfigError, NormetError
 from ..core.met_coords import (  # noqa: F401 - compatibility exports
     _DIRECTIONS,
     _is_time_feature,
@@ -33,6 +34,7 @@ from ..core.separability import (  # noqa: F401 - compatibility exports
     _rc_from_arrays,
     counterfactual_separability_audit,
 )
+from ..core.specs import CausalMetSchema
 from ..core.time_align import (
     _align_by_date as _align_by_date,
 )
@@ -100,6 +102,7 @@ class NormalisationDiagnostics:
     pool_support_per_col: dict[str, float] | None = None
     pool_extrapolation_rate: float | None = None
     train_support: dict[str, Any] | None = None
+    aerosol_feedback: dict[str, Any] | None = None
 
     def summary(self) -> pd.DataFrame:
         """Return a tidy two-column (``metric``, ``value``) summary table."""
@@ -124,6 +127,17 @@ class NormalisationDiagnostics:
             (self.mc_se_summary, "mc_", None),
             (self.residual_diagnostics, "residual_", None),
             (self.counterfactual_diagnostics, "cf_", None),
+            (
+                self.aerosol_feedback,
+                "feedback_",
+                (
+                    "severity",
+                    "collider_severity",
+                    "first_stage_f",
+                    "first_stage_r2_oof",
+                    "weak_iv_warning",
+                ),
+            ),
             (
                 self.thermal_mediation,
                 "mediation_",
@@ -155,6 +169,8 @@ class NormalisationDiagnostics:
             for k in keys:
                 if not isinstance(mapping[k], dict):
                     rows.append((f"{prefix}{k}", mapping[k]))
+        if self.aerosol_feedback and "feedback_share" in self.aerosol_feedback:
+            rows.append(("feedback_share", self.aerosol_feedback["feedback_share"]))
         return pd.DataFrame(rows, columns=["metric", "value"])
 
     def __str__(self) -> str:
@@ -178,6 +194,8 @@ class NormalisationDiagnostics:
             )
         if self.diurnal_eiv:
             parts.append(f"Trap3_eiv={self.diurnal_eiv.get('severity', 'n/a')}")
+        if self.aerosol_feedback:
+            parts.append(f"Trap3_feedback={self.aerosol_feedback['severity']}")
         if parts:
             lines.append("  causal_physics: " + ", ".join(parts))
         if self.warnings:
@@ -203,11 +221,21 @@ def diagnose_normalisation(
     audit_eiv: bool = True,
     temp_col: str | None = None,
     seed: int = DEFAULT_SEED,
+    schema: CausalMetSchema | None = None,
+    audit_feedback: bool | None = None,
 ) -> NormalisationDiagnostics:
-    """Run meteorological-removal, over-correction, directional support, separability, mediation, and EIV audits."""
+    """Audit normalisation and screen for feedback when both weather roles are available.
+
+    Pass an explicit schema for custom instruments. Set audit_feedback=True
+    to request a recorded reason even if the required roles are absent.
+    """
     from scipy.stats import spearmanr
 
     from ..utils.cv import blocked_time_cv
+    from .feedback import audit_aerosol_feedback
+
+    if schema is not None and (not isinstance(schema, CausalMetSchema) or audit_feedback is False):
+        raise ConfigError("A feedback schema requires the feedback audit.")
 
     if not isinstance(log_transform, bool) and log_transform != "auto":
         raise ValueError(f"`log_transform` must be bool or 'auto', got {log_transform!r}.")
@@ -736,6 +764,64 @@ def diagnose_normalisation(
             f"Trap 3 night/day discrepancy severity is {eiv_diag['severity']} (night R²={100 * float(eiv_diag['night_proxy_leakage_r2']):.1f}% vs day R²={100 * float(eiv_diag['day_proxy_leakage_r2']):.1f}%): consider add_met_physics_features(include_stability=True), fuse_latent_blh(), calibrate_met_errors(), or simex_deweather()."
         )
 
+    feedback_diag = None
+    if audit_feedback is not False:
+        # Retain the projection design when diagnosing an IV output. Metadata
+        # alone cannot establish that the selected series was corrected.
+        iv = df_norm.attrs.get("normet_exogenous_iv")
+        if iv is not None and schema is None:
+            schema = CausalMetSchema.from_dict(iv["schema"])
+        roles = schema or CausalMetSchema.infer_from_columns(
+            c
+            for c in met_idx
+            if isinstance(c, str)
+            and c
+            and c == c.strip()
+            and c not in (observed_col, normalised_col)
+        )
+        if (
+            audit_feedback
+            or schema is not None
+            or (roles.exogenous_synoptic and roles.feedback_prone)
+        ):
+            # Use the full aligned weather history independently of missing
+            # concentrations and of the primary normalisation's warm-up.
+            try:
+                raw = met_idx.loc[common].copy()
+                raw[observed_col] = norm_idx.loc[common, observed_col]
+                design = {}
+                if iv is not None and iv["schema"] == roles.to_dict():
+                    design = {"n_splits": iv["n_splits"], "embargo": iv["embargo"]}
+                audit = audit_aerosol_feedback(raw, observed_col, schema=roles, **design)
+            except (NormetError, ValueError, TypeError, np.linalg.LinAlgError) as exc:
+                audit_status.update(feedback="unavailable", feedback_reason=str(exc))
+                warn_list.append(f"Trap 3 feedback audit unavailable. {exc}")
+            else:
+                feedback_diag = audit.to_dict()
+                if (
+                    design
+                    and not audit.weak_iv_warning
+                    and normalised_col == "normalised"
+                    and {"standard", "delta_feedback"} <= set(norm_al)
+                    and np.array_equal(norm_al["delta_feedback"], y_norm - norm_al["standard"])
+                ):
+                    scale = np.abs(y_obs).sum()
+                    feedback_diag.update(
+                        point_identified=True,
+                        feedback_share=float(norm_al["delta_feedback"].abs().sum() / scale)
+                        if scale
+                        else None,
+                    )
+                audit_status["feedback"] = "completed"
+                if audit.weak_iv_warning:
+                    warn_list.append(
+                        "Trap 3 weak instruments. Report partial identification bounds."
+                    )
+                if audit.collider_severity in ("moderate", "high"):
+                    warn_list.append(
+                        f"Trap 3 collider risk is {audit.collider_severity}. Check the feedback assumptions."
+                    )
+
     return NormalisationDiagnostics(
         mrf_linear=float(mrf_lin),
         mrf_nonlinear=mrf_nl,
@@ -759,6 +845,7 @@ def diagnose_normalisation(
         counterfactual_diagnostics=cf_diag,
         thermal_mediation=med_diag,
         diurnal_eiv=eiv_diag,
+        aerosol_feedback=feedback_diag,
         audit_status=audit_status,
         warnings=warn_list,
     )

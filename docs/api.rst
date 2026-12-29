@@ -188,3 +188,80 @@ mole fractions, pass
 and site axes, or met column names in those units. The conversion uses
 the ideal gas law. The optional ``to_xarray()`` and ``from_xarray()`` bridge
 stores UTC times as datetime64 with a UTC attribute.
+
+.. # PR-06
+
+Aerosol feedback and partial identification
+-------------------------------------------
+
+When aerosol loading suppresses radiation or mixing, adjusting for observed
+surface weather can remove part of the emissions signal. Use
+:func:`~normet.analysis.feedback.audit_aerosol_feedback` with a single-site
+record and a defensible set of synoptic instruments. Name inference is
+available, but cannot verify the physical origin of a column or rule out
+direct effects of upper-air conditions on the pollutant.
+
+.. code-block:: python
+
+   import normet as nm
+
+   roles = nm.CausalMetSchema(
+       exogenous_synoptic=("z850", "u500"),
+       feedback_prone=("blh",),
+   )
+   audit = nm.audit_aerosol_feedback(df, "PM25", schema=roles, embargo=24)
+   print(audit.tests, audit.folds)
+   iv = nm.normalise_exogenous_iv(
+       df, "PM25", schema=roles, mode="2sls", embargo=24,
+   )
+   if iv.point_identified:
+       print(iv.df[["standard", "normalised", "delta_feedback"]].dropna())
+
+:class:`~normet.analysis.feedback.AerosolFeedbackAudit` retains the
+forward projections and residuals. Each fold trains only on earlier
+timestamps, leaving an optional gap in rows. The predictors are the
+named instruments and clock harmonics. Positive clear-sky radiation
+(``ssrdc``) defines daylight when included. Otherwise use local time
+for the 06:00–18:00 window. Radiation tests require positive daytime
+measurements. Boundary layer height has separate day and night tests.
+Absolute Newey–West t statistics of 1.96 and 3 flag moderate and high
+association. These tests cannot determine the causal direction.
+
+:func:`~normet.analysis.feedback.normalise_exogenous_iv` uses the
+``exogenous_iv`` engine. Both paths adjust the same observations by
+subtracting the fitted response to feedback-prone weather relative to
+its mean in the first training period. Other schema roles are outside
+this intervention. Stage two starts after the first projection holdout
+and uses only earlier out-of-fold rows. The ``2sls`` mode instruments
+observed weather with these projections. The ``control_function`` mode
+holds first-stage residuals fixed during the adjustment.
+
+In :class:`~normet.analysis.feedback.ExogenousIVResult`, ``delta_feedback``
+equals IV-adjusted minus ordinary adjusted concentration. The feedback
+share divides its mean absolute magnitude by mean absolute observed
+concentration on the same dates. Interpretation assumes a stable linear
+response, instrument exogeneity and exclusion. The minimum training-fold
+partial F tests the weakest weather contrast after accounting for the
+clock. F below 10 or a minimum pooled out-of-fold R² below 0.15 sets
+``weak_iv_warning``. The IV path and its difference stay missing.
+The ordinary series remains available. A successful Autopilot challenger
+does not change the primary series or clear its severe collider warning.
+
+The audit preserves the association rating in ``collider_severity`` even
+when ``severity`` is ``weak_iv``. A window without enough paired data
+reports its reason. To screen custom columns, pass ``schema=roles`` to
+``diagnose_normalisation`` or ``feedback_schema=roles`` to ``AutopilotConfig``.
+Autopilot compares daily trends over shared timestamps and keeps each
+route's original slope in ``arbitration["full_record_estimates"]`` when
+the IV comparison succeeds.
+
+Use :func:`~normet.analysis.feedback.partial_identification_bounds` with
+finite, date-aligned series in concentration units. Supply a baseline,
+a Trap 1 mediation contrast and a Trap 3 feedback contrast. For weak
+instruments the latter must come from a separately justified sensitivity
+scenario. Each path adds the two contrasts weighted by constant parameters
+``gamma_med`` and ``gamma_fb``, each ranging from zero to one by default.
+:class:`~normet.analysis.feedback.PartialIdBoundsResult` gives the pointwise
+envelope and the extreme annual OLS slopes across the four parameter
+corners. These are sensitivity bounds conditional on the specified ranges.
+They do not quantify sampling uncertainty.
