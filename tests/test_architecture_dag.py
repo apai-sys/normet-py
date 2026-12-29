@@ -145,16 +145,18 @@ def test_subpackage_dag() -> None:
     # Keep the removed same-layer edges out even if their reverse also goes away.
     for lower, upper in (
         ("utils", "model"),
-        ("world_model", "analysis"),
-        ("foundation", "analysis"),
         ("agent", "app"),
     ):
         assert upper not in graph[lower], f"Forbidden import: {lower} -> {upper}"
-    # Same-layer dependencies are permitted only in one acyclic direction.
+    for domain in LAYERS[3]:
+        assert not (peers := graph[domain].intersection(LAYERS[3])), (
+            f"Forbidden L3 import: {domain} -> {peers}"
+        )
+    # Other same-layer dependencies are permitted only in one acyclic direction.
     order = list(TopologicalSorter(graph).static_order())
     assert len(order) == len(LEVEL)
     print(
-        f"{files} files, {len(graph)} subpackages, {sum(map(len, graph.values()))} edges, 0 cycles, 0 upward imports"
+        f"{files} files, {len(graph)} subpackages, {sum(map(len, graph.values()))} edges, 0 cycles, 0 upward imports, 0 cross-domain L3 imports"
     )
     for i, layer in enumerate(LAYERS):
         print(f"L{i}", " ".join(name for name in order if name in layer))

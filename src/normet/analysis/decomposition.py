@@ -18,9 +18,10 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError, ModelError
-from ..foundation.estimator import is_chronos_backend, resolve_n_samples
+from ..model.engines import engine_for, resolve_n_samples
+from ..model.engines import fit_regression as build_model
 from ..model.predict import ml_predict
-from ..model.train import build_model, train_model  # noqa: F401
+from ..model.train import train_model  # noqa: F401
 from ..utils import progress
 from ..utils.features import extract_features, model_feature_names  # noqa: F401
 from ..utils.logging import get_logger
@@ -130,19 +131,18 @@ def decompose(
     if model is None and _cfg.backend is None:
         raise ConfigError("When training a model, `backend` must be specified.")
 
-    from ..world_model.latent_wm import SeparableWorldModel
-
-    if isinstance(model, SeparableWorldModel) or (
-        model is None and str(_cfg.backend).strip().lower() == "world_model"
-    ):
+    engine = engine_for(_cfg.backend, model)
+    if engine.name == "world_model":
         return _decompose_world_model(df=df, model=model, cfg=_cfg)
-    if is_chronos_backend(_cfg.backend):
+    if engine.name == "icn":
         if _cfg.method == "emission":
             raise ConfigError(
                 "method='emission' is not available on the chronos backend; use method='meteorology' or an AutoML backend."
             )
         if _cfg.method == "meteorology":
             return _decom_met_zero_shot(df=df, model=model, cfg=_cfg)
+    if engine.name != "tree":
+        raise ConfigError(f"Unsupported decomposition method: {_cfg.method!r} for {engine.name}.")
     if _cfg.method == "emission":
         return decom_emi(df=df, model=model, config=_cfg)
     if _cfg.method == "meteorology":

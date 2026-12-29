@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .exceptions import ConfigError
+
 _TIME_VARS_EXACT: frozenset[str] = frozenset(
     {
         "date_unix",
@@ -189,3 +191,39 @@ def support_audit(
             knn_threshold=knn_thresh,
         )
     return audit
+
+
+def _world_model_met_cols(
+    df: pd.DataFrame, covariates: Sequence[str] | None, variables_resample: Sequence[str] | None
+) -> list[str]:
+    weather = [str(c) for c in (covariates or []) if not _is_time_feature(str(c))]
+    if missing := [c for c in weather if c not in df]:
+        raise ConfigError(f"Missing world-model meteorological predictors: {missing}.")
+    if variables_resample is None:
+        return weather
+    chosen = [str(c) for c in variables_resample]
+    if absent := [c for c in chosen if c not in df.columns]:
+        raise ConfigError(
+            f"`variables_resample` names {absent}, which `df` does not hold. The world model "
+            "builds its calendar terms from the timestamps and does not resample them."
+        )
+    if held := [c for c in weather if c not in chosen]:
+        raise ConfigError(
+            f"backend='world_model' resamples all of its meteorological predictors together, so {held} "
+            "cannot be held at their observed values. Leave `variables_resample` unset, or take them out of `covariates`."
+        )
+    return chosen
+
+
+def _check_world_model_selection(
+    variables_resample: Sequence[str] | None, met_cols: Sequence[str]
+) -> None:
+    if variables_resample is None:
+        return
+    chosen = {str(c) for c in variables_resample}
+    held, unknown = [c for c in met_cols if c not in chosen], sorted(chosen - set(met_cols))
+    if held or unknown:
+        raise ConfigError(
+            f"A SeparableWorldModel resamples all of its meteorological predictors together: `variables_resample` "
+            f"must be None or exactly {list(met_cols)}. Left out: {held}; not a predictor of the model: {unknown}."
+        )

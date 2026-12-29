@@ -12,11 +12,13 @@ import numpy as np
 import pandas as pd
 
 from ..backends import backend_registry
+from ..core.engine import EngineFit, engine_operation
 from ..core.exceptions import ConfigError
 from ..core.uncertainty_types import (  # noqa: F401 - compatibility exports
     UncDecomposition,
     _signed_ems,
 )
+from ..model.engines import engine_for
 from ..model.io import save_model
 from ..model.predict import ml_predict
 from ..model.train import train_model
@@ -25,7 +27,6 @@ from ..utils.logging import get_logger
 from ..utils.prepare import compute_duan_smearing, log1p_target, prepare_data
 from .normalise import (
     _by_date,
-    _check_world_model_selection,
     _compute_paired_series,
     _conditional_mask,
     _geom_back,
@@ -58,12 +59,12 @@ def _met_matrix(
     smearing_factor: float | None = None,
 ) -> np.ndarray:
     """Common-random-number ``(n_samples, n_dates)`` matrix of per-draw predictions."""
-    from ..world_model.latent_wm import SeparableWorldModel
-
-    if isinstance(model, SeparableWorldModel):
-        _check_world_model_selection(variables_resample, model._met_cols)
+    engine = engine_for(model=model)
+    if engine.name == "world_model":
+        if log_transform or back_transform != "geometric" or smearing_factor is not None:
+            raise ConfigError("World-model draws use the native concentration scale.")
         if (
-            stratify_by
+            stratify_by is not None
             or conditional_k is not None
             or resample_pools
             or sampling != "iid"
@@ -77,8 +78,12 @@ def _met_matrix(
             resample_df = pool.loc[_conditional_mask(pool, conditional_on)]
             if resample_df.empty:
                 raise ConfigError("conditional_on left no world-model weather rows")
-        return model.sample_normalised_draws(
-            df, n_samples=int(n_samples), pool_df=resample_df, seed=int(seed)
+        return engine_operation(engine, "sample_draws")(
+            EngineFit(df, model),
+            variables_resample=variables_resample,
+            n_samples=int(n_samples),
+            pool_df=resample_df,
+            seed=int(seed),
         )
 
     res = normalise(

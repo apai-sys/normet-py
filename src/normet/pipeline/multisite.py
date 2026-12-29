@@ -14,7 +14,9 @@ from typing import Any
 
 import pandas as pd
 
-from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend
+from ..core.engine import engine_operation
+from ..foundation.estimator import CHRONOS_BACKEND
+from ..model.engines import engine_for
 from ..utils._atomic import atomic_output
 from ..utils._config import dispatch_batch_size, resolve_workers
 from ..utils.cache import load_cloudpickle
@@ -148,7 +150,6 @@ def _do_all_multisite_chronos(
     on_error: str = "warn",
 ) -> Any:
     """Chronos branch of :func:`do_all_multisite`: every site runs on one loaded model."""
-    from ..foundation import ChronosRunner
     from .do_all import (
         _deweather_chronos,
         _icn_result_to_do_all_frame,
@@ -165,7 +166,7 @@ def _do_all_multisite_chronos(
     cfg = _resolve_do_all_config(
         target=target, covariates=covariates, backend=CHRONOS_BACKEND, **do_all_kwargs
     )
-    runner = ChronosRunner.open(*_resolve_chronos(cfg))
+    runner = engine_operation(engine_for(cfg.backend), "open_runner")(*_resolve_chronos(cfg))
     spec = runner.spec
     log.info(
         "do_all_multisite (chronos, %s): %d sites sharing one checkpoint on %s",
@@ -218,7 +219,9 @@ def _do_all_multisite_chronos(
             raise RuntimeError(f"Missing ICN prediction for site {site}")
         result = runner.debias(results[key], icn_frames[key])
         site_diags[key] = result.diagnostics
-        return _icn_result_to_do_all_frame(result, indexed=icn_frames[key])
+        return _icn_result_to_do_all_frame(
+            result, indexed=icn_frames[key], paired=cfg.paired is not False
+        )
 
     for site in frames:
         out = attempt(site, "do_all", partial(run, site))
@@ -284,7 +287,7 @@ def do_all_multisite(
     elif isinstance(reference_pool, pd.DataFrame) and "resample_df" not in call_kw:
         call_kw["resample_df"] = reference_pool
 
-    if is_chronos_backend(backend):
+    if engine_for(backend).name == "icn":
         if checkpoint_dir is not None:
             raise ValueError("checkpoint_dir cannot resume a joint Chronos fit per site.")
         return _do_all_multisite_chronos(
@@ -366,7 +369,7 @@ def do_all_multisite(
             log.warning("Site %s failed in do_all: %s", site_value, e)
             return site_value, None, None, e, False
 
-    if str(backend).lower() == "world_model":
+    if engine_for(backend).name == "world_model":
         raw = [_run(s, sub) for s, sub in site_slices]
     else:
         from joblib import Parallel, delayed
@@ -493,7 +496,7 @@ def decompose_multisite(
     **decompose_kwargs: Any,
 ) -> pd.DataFrame:
     """Run :func:`normet.decompose` independently per site and concatenate results."""
-    if is_chronos_backend(backend):
+    if engine_for(backend).name == "icn":
         return _decompose_multisite_chronos(
             df,
             site_col,
@@ -506,7 +509,7 @@ def decompose_multisite(
 
     from ..analysis.decomposition import decompose
 
-    if str(backend).lower() == "world_model":
+    if engine_for(backend).name == "world_model":
         # Keep the serial execution and fail-fast default of this backend.
         n_cores = 1
         decompose_kwargs.setdefault("n_cores", 1)

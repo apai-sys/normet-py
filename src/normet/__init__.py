@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any as _Any
 
 from .core import _hooks
+from .core.engine import CounterfactualEngine as _Engine
+from .core.engine import register_engine as _register_engine
 from .model import _default_predict, _default_train
 
 if _TYPE_CHECKING:
@@ -507,3 +509,55 @@ _hooks.plot_uncertainty = _plot_uncertainty
 _hooks.plot_rollout = _plot_rollout
 _hooks.plot_separability_landscape = _plot_separability_landscape
 _hooks.plot_policy_placebo_audit = _plot_policy_placebo_audit
+
+
+def _tree_engine(backend: str = "flaml") -> _Engine:
+    from .analysis._engine_adapter import TreeEngine
+
+    return TreeEngine(backend)
+
+
+def _dml_engine(crossfit: bool = False) -> _Engine:
+    from .analysis._engine_adapter import DMLEngine
+
+    return DMLEngine(crossfit)
+
+
+def _icn_engine() -> _Engine:
+    from .foundation._engine_adapter import ChronosICNEngine
+
+    return ChronosICNEngine()
+
+
+def _world_engine() -> _Engine:
+    from .world_model._engine_adapter import WorldModelEngine
+
+    return WorldModelEngine()
+
+
+_register_engine(
+    "tree",
+    _tree_engine,
+    {"standard": _tree_engine, "flaml": _tree_engine, "lightgbm": lambda: _tree_engine("lightgbm")},
+)
+_register_engine("dml", _dml_engine, {"crossfit": lambda: _dml_engine(True)})
+_register_engine("icn", _icn_engine, ("chronos", "chronos-2", "chronos-3"))
+_register_engine("world_model", _world_engine)
+
+
+def _detect_events(*args: _Any, **kwargs: _Any) -> _pd.DataFrame:
+    from .analysis.events import detect_events
+
+    return detect_events(*args, **kwargs)
+
+
+_hooks.detect_events = _detect_events
+
+
+def _screen_donor_transport(*args: _Any, **kwargs: _Any) -> _pd.DataFrame:
+    from .analysis.transport import screen_donor_transport
+
+    return screen_donor_transport(*args, **kwargs)
+
+
+_hooks.screen_donor_transport = _screen_donor_transport

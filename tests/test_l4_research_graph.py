@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -170,6 +171,8 @@ def test_budget_stops_before_model(budget):
     ],
 )
 def test_tool_budget_and_allowlist(budget, calls, expected):
+    # Start the session clock at execution, even if collection was over 30 minutes ago.
+    budget = replace(budget)
     cfg, _, invoked = setup_loop(
         [("", calls)], autonomy_budget=budget, read_only_tools=frozenset({"work"})
     )

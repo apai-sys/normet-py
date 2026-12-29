@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 
+from ..core.engine import engine_operation, resolve_engine
 from ..utils.logging import get_logger
 from ._common import _resolve_std_backend
 
@@ -115,7 +116,8 @@ def run_scm(
         return fn(**common, **kwargs).synthetic
 
     if scm_backend == "chronos":
-        from ..foundation import ChronosEstimator, chronos_scm
+        engine = resolve_engine("chronos")
+        chronos_scm = engine_operation(engine, "scm")
 
         kw = dict(kwargs)
         est = kw.pop("estimator", None)
@@ -126,11 +128,7 @@ def run_scm(
                 val = kw.pop(k, None)
                 if val is not None:
                     mc[k] = val
-            est = (
-                ChronosEstimator.load(model_path, device=mc.get("device"))
-                if model_path is not None
-                else ChronosEstimator(**mc)
-            )
+            est = engine_operation(engine, "estimator")(model_path, **mc)
         else:
             for k in (
                 "model_config",

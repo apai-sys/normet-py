@@ -11,11 +11,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.engine import EngineFit, resolve_engine
 from ..core.exceptions import ConfigError, DataError
+from ..model.engines import run_scalar
 from ..utils._config import DEFAULT_SEED, available_cores
 from ..utils.featureeng import add_met_physics_features, wind_to_uv
 from .mediation import _ensure_dated_frame, _oof_linear_r2, _safe_theil_sen_per_year
-from .normalise import _is_time_feature, dml_normalise, normalise
+from .normalise import _is_time_feature
 
 # ---------------------------------------------------------------------------
 # 2. Model-agnostic SIMEX EIV debiasing (with AR(1)/OU correlated errors)
@@ -614,38 +616,31 @@ def simex_deweather(
             return pd.to_numeric(
                 s.reindex(dates) if isinstance(s.index, pd.DatetimeIndex) else s, errors="coerce"
             ).to_numpy(dtype=np.float64)
-        if method == "world_model":
-            from ..world_model.latent_wm import WorldModelConfig, fit_world_model
-
-            wm_kw = {"seed": int(rep_seed), "ar_persistence": False, **(model_config or {})}
-            wm = fit_world_model(df_in, [target], met_only, config=WorldModelConfig(**wm_kw))
-            return pd.to_numeric(
-                wm.normalise(df_in, paired=bool(paired), method="auto")
-                .to_normet_frame(target)
-                .reindex(dates)["paired" if paired else "normalised"],
-                errors="coerce",
-            ).to_numpy(dtype=np.float64)
-        if method == "dml":
-            res = dml_normalise(
+        engine = resolve_engine(method)
+        if engine.name != "tree":
+            settings = (
+                {"ar_persistence": False, **(model_config or {})}
+                if engine.name == "world_model"
+                else model_config
+            )
+            result = run_scalar(
+                engine,
                 df_in,
-                target=target,
+                target,
                 covariates=cov_list,
                 variables_resample=met_only,
                 backend=backend,
-                model_config=model_config,
-                paired=paired if paired else False,
-                n_samples=n_samples,
-                log_transform=log_transform,
-                method="auto",
+                model_config=settings,
                 seed=rep_seed,
+                n_samples=n_samples,
+                paired=paired,
+                log_transform=log_transform,
                 n_cores=rep_cores,
-                compute_oof_metrics=False,
-            ).normalised.reindex(dates)
+                folds={"compute_oof_metrics": False},
+            )
             return pd.to_numeric(
-                res["paired" if (paired and "paired" in res.columns) else "normalised"],
-                errors="coerce",
+                result.df.reindex(dates)["paired" if paired else "normalised"], errors="coerce"
             ).to_numpy(dtype=np.float64)
-        from ..model.train import build_model
         from ..utils.prepare import add_date_variables, process_date
 
         work_std = df_in.copy()
@@ -657,7 +652,7 @@ def simex_deweather(
                 + cov_list
             )
         )
-        _, mod = build_model(
+        fit = engine.fit(
             work_std,
             target=target,
             backend=backend,
@@ -670,9 +665,8 @@ def simex_deweather(
         proc = process_date(work_std)
         raw_y_std = pd.to_numeric(proc[target], errors="coerce")
         proc["value"] = np.log1p(np.maximum(raw_y_std, 0.0)) if log_transform else raw_y_std
-        res = normalise(
-            proc,
-            model=mod,
+        res = engine.intervene(
+            EngineFit(proc, fit.model),
             covariates=full_covs,
             variables_resample=met_only,
             n_samples=n_samples,
@@ -681,10 +675,10 @@ def simex_deweather(
             method="auto",
             seed=rep_seed,
             n_cores=rep_cores,
-        ).reindex(dates)
-        return pd.to_numeric(
-            res["paired" if (paired and "paired" in res.columns) else "normalised"], errors="coerce"
-        ).to_numpy(dtype=np.float64)
+        ).df.reindex(dates)
+        return pd.to_numeric(res["paired" if paired else "normalised"], errors="coerce").to_numpy(
+            dtype=np.float64
+        )
 
     def _mrf_of(y_norm: np.ndarray) -> float:
         if (

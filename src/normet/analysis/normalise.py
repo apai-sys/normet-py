@@ -9,7 +9,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.engine import EngineFit, check_options, resolve_engine
 from ..core.exceptions import ConfigError, DataError
+from ..model.engines import engine_for, non_default_options
 from ..model.predict import ml_predict
 from ..utils._config import resolve_workers
 from ..utils.logging import get_logger
@@ -115,10 +117,9 @@ log = get_logger(__name__)
 def _validate_world_options(cfg: NormaliseConfig) -> None:
     """Reject requests that would change the estimand or output on other backends."""
     _validate_normalise_config(cfg)
-    defaults = NormaliseConfig()
-    unsupported = [
-        name
-        for name in (
+    unsupported = non_default_options(
+        cfg,
+        (
             "stratify_by",
             "conditional_k",
             "conditional_cols",
@@ -138,19 +139,19 @@ def _validate_world_options(cfg: NormaliseConfig) -> None:
             "n_strata",
             "n_anchors",
             "paired_floor",
-        )
-        if getattr(cfg, name) != getattr(defaults, name)
-    ]
+        ),
+    )
     if not isinstance(cfg.paired, bool):
         unsupported.append("paired (only boolean latent pairing is supported)")
     if unsupported:
         raise ConfigError("SeparableWorldModel does not support: " + ", ".join(unsupported))
 
 
-def _world_frame(df: pd.DataFrame, model: Any, cfg: NormaliseConfig) -> pd.DataFrame:
+def _world_frame(
+    df: pd.DataFrame, model: Any, cfg: NormaliseConfig, *, first_species_aliases: bool = False
+) -> pd.DataFrame:
     """Shared world-model integration for Python, pipelines and archived CLI fits."""
     _validate_world_options(cfg)
-    _check_world_model_selection(cfg.variables_resample, model._met_cols)
     pool = cfg.resample_df
     if pool is None and df.attrs.get("world_model_reference") == "training":
         if "set" not in df:
@@ -163,9 +164,11 @@ def _world_frame(df: pd.DataFrame, model: Any, cfg: NormaliseConfig) -> pd.DataF
         pool = _apply_conditional_filter(source, cfg.conditional_on)
     if pool is not None and pool.empty:
         raise DataError("The resample pool is empty. Check resample_df and conditional_on.")
+    # The CLI's historical fast/quantized names select the deterministic quadrature.
     method = "exact" if cfg.method in ("fast", "quantized") else cfg.method
-    result = model.normalise(
-        df,
+    result = resolve_engine("world_model").intervene(
+        EngineFit(df, model),
+        variables_resample=cfg.variables_resample,
         n_samples=cfg.n_samples,
         paired=cfg.paired,
         pool_df=pool,
@@ -173,7 +176,14 @@ def _world_frame(df: pd.DataFrame, model: Any, cfg: NormaliseConfig) -> pd.DataF
         seed=cfg.seed,
         method=method,
     )
-    return result.to_normet_frame()
+    out = result.df
+    if first_species_aliases:
+        first = result.species[0]
+        for part in ("observed", "normalised", "factual", "paired"):
+            if part not in out.columns and (pref := f"{first}_{part}") in out.columns:
+                out[part] = out[pref]
+        out.index.name = "date"
+    return out
 
 
 def normalise(
@@ -187,18 +197,19 @@ def normalise(
     """Meteorologically normalise a time series using a trained model (Safe-Rust exact, quantized quadrature, or MC)."""
     if covariates is not None:
         kwargs.setdefault("covariates", covariates)
+    check_options("normalise", kwargs, NormaliseConfig)
     _cfg = _resolve_normalise_config(config=config, **kwargs)
-    from ..world_model.latent_wm import SeparableWorldModel
+    engine = engine_for(model=model)
+    if engine.name == "world_model":
+        return _world_frame(df, model, _cfg, first_species_aliases=True)
+    if engine.name != "tree":
+        raise ConfigError(
+            f"normalise requires a fitted regression or world model, got {engine.name!r}."
+        )
+    return engine.intervene(EngineFit(df, model), config=_cfg).df
 
-    if isinstance(model, SeparableWorldModel):
-        out = _world_frame(df, model, _cfg)
-        first = model._species[0]
-        for part in ("observed", "normalised", "factual", "paired"):
-            if part not in out.columns and (pref := f"{first}_{part}") in out.columns:
-                out[part] = out[pref]
-        out.index.name = "date"
-        return out
 
+def _tree_frame(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) -> pd.DataFrame:
     _validate_normalise_config(_cfg)
     required_features: set[str] | None = None
     if _cfg.covariates is None:

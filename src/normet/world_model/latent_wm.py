@@ -15,6 +15,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from ..core.exceptions import ConfigError
 from ..core.met_coords import _DIRECTIONS, support_audit
 from ..core.separability import counterfactual_separability_audit
 from ..utils._config import DEFAULT_SEED
@@ -384,8 +385,14 @@ def _lagged_pairs(index: pd.DatetimeIndex, h: int) -> tuple[np.ndarray, np.ndarr
     return origin[target], target
 
 
+class _UnsupportedIntegration(ConfigError, ValueError):
+    """Preserve the native ValueError contract for unsupported exact requests."""
+
+
 class SeparableWorldModel:
     """Separable latent atmospheric world model (invertible above background; see :meth:`shortfall`)."""
+
+    counterfactual_engine = "world_model"
 
     def __init__(self, config: WorldModelConfig | None = None, **kwargs: Any) -> None:
         self.config = (
@@ -1873,11 +1880,11 @@ class SeparableWorldModel:
             method_norm = "exact" if can_exact else "mc"
 
         if method_norm == "exact" and self.config.backend == "torch":
-            raise ValueError(
+            raise _UnsupportedIntegration(
                 "`method='exact'` is not supported for backend='torch'; use method='mc'."
             )
         if method_norm == "exact" and mixed_q:
-            raise ValueError(
+            raise _UnsupportedIntegration(
                 "`method='exact'` gives quantiles only for one species or coord_order='warp_then_mix': "
                 "under mix_then_warp a species' quantile needs the joint law of the mixed coordinates. "
                 "Use method='mc', or drop `quantiles` (the mean is exact)."

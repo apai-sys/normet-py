@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.engine import engine_operation, resolve_engine
 from ..utils._lazy import require
 from ..utils.logging import get_logger
 
@@ -110,9 +111,10 @@ def anomaly_scores(
     if method == "chronos":
         work = _prepare_chronos_frame(series, value_col)
         assert value_col is not None
-        from ..foundation import ChronosEstimator, chronos_anomaly_scores
+        engine = resolve_engine("chronos")
+        chronos_anomaly_scores = engine_operation(engine, "anomaly_scores")
 
-        est = estimator if estimator is not None else ChronosEstimator()
+        est = estimator if estimator is not None else engine_operation(engine, "estimator")()
         scores_df = chronos_anomaly_scores(
             est,
             work,
@@ -226,9 +228,10 @@ def detect_events(
     if method == "chronos":
         work = _prepare_chronos_frame(series, value_col)
         assert value_col is not None
-        from ..foundation import ChronosEstimator, detect_chronos_events
+        engine = resolve_engine("chronos")
+        detect_chronos_events = engine_operation(engine, "detect_events")
 
-        est = estimator if estimator is not None else ChronosEstimator()
+        est = estimator if estimator is not None else engine_operation(engine, "estimator")()
         return detect_chronos_events(
             est,
             work,

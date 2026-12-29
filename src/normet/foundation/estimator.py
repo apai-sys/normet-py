@@ -360,6 +360,8 @@ def _append_step_cov(
 class ChronosEstimator:
     """Covariate-conditioned Chronos estimator for de-weathering and counterfactuals."""
 
+    counterfactual_engine = "icn"
+
     def __init__(
         self,
         model_name: str = DEFAULT_MODEL,

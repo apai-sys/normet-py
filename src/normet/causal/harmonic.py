@@ -539,7 +539,7 @@ class HarmonicCounterfactual:
             cov_pre = covariates.reindex(index[pre_mask]).iloc[fin_pre]
             num_cols = [c for c in cov_pre.columns if pd.api.types.is_numeric_dtype(cov_pre[c])]
             if num_cols:
-                from ..analysis.diagnostics import counterfactual_separability_audit
+                from ..core.separability import counterfactual_separability_audit
 
                 X_pre = (
                     cov_pre[num_cols]

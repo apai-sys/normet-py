@@ -244,7 +244,7 @@ def screen_donors(
             reasons[d].append("excluded_sector")
 
     if endpoints is not None:
-        from ..analysis.transport import screen_donor_transport
+        from ..core import _hooks
 
         coords = _unit_coordinates(df, unit_col=unit_col, lat_col=lat_col, lon_col=lon_col)
         placed = [d for d in donors if d in coords.index]
@@ -255,7 +255,7 @@ def screen_donors(
                 "lon": [float(np.asarray(coords.loc[d, lon_col])) for d in placed],
             }
         )
-        tr_df = screen_donor_transport(
+        tr_df = _hooks.screen_donor_transport(
             endpoints,
             float(np.asarray(coords.loc[treated_unit, lat_col])),
             float(np.asarray(coords.loc[treated_unit, lon_col])),

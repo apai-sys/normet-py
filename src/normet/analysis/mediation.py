@@ -14,6 +14,7 @@ from ..core.exceptions import ConfigError, DataError
 from ..core.hac import _andrews_bartlett_lags, _default_hac_lags
 from ..core.time_align import _align_timestamp
 from ..core.time_align import _ensure_dated_frame as _ensure_dated_frame
+from ..model.engines import run_folds
 from ..utils._config import DEFAULT_SEED
 from ..utils.prepare import add_date_variables, process_date
 from .normalise import (
@@ -22,8 +23,6 @@ from .normalise import (
     _is_time_feature,
     _parse_stratify_by,
     _standardize_for_knn,
-    crossfit_normalise,
-    dml_normalise,
     normalise,
 )
 from .trend import theil_sen
@@ -477,11 +476,9 @@ def normalise_path_conditional(
             "resample_df": pool,
             **shared,
         }
-        return (
-            dml_normalise(work, cutoff_days=cutoff_days, compute_oof_metrics=False, **cf_kw)
-            if method == "dml"
-            else crossfit_normalise(work, **cf_kw)
-        ).normalised
+        if method == "dml":
+            cf_kw.update(cutoff_days=cutoff_days, compute_oof_metrics=False)
+        return run_folds(method, work, **cf_kw).normalised
 
     res_disp = _run_norm(disp_list, True)
     res_full = _run_norm([*disp_list, *therm_list], bool(act_list)) if need_full else None

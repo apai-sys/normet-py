@@ -8,47 +8,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..world_model._common import (
-    _align_timestamp,
-    _build_calendar_basis,
-    _build_met_design,
-    _extract_unit_frame,
-    _ridge_cv_fit,
-    _standardize_apply,
-)
+from ..core.engine import engine_operation, resolve_engine
+from ..core.time_align import _align_timestamp
 from ._common import solve_simplex_weights
 
 __all__ = ["select_donors"]
 
 #: Fewest complete pre-cutoff rows a unit needs before its weather response is fitted.
 _MIN_DEWEATHER_ROWS = 30
-
-
-def _remove_weather(
-    pre: pd.DataFrame, unit: str, date_col: str, unit_col: str, outcome_col: str, met: list[str]
-) -> pd.Series:
-    """Subtract one unit's fitted weather response from its pre-cutoff outcome.
-
-    A ridge regression on a calendar basis and a spline basis of ``met`` is fitted
-    to this unit alone, and only the weather part is removed. The calendar part
-    stays in: it carries the emission cycle that donors should share. Rows missing
-    the outcome or any weather column come back as NaN.
-    """
-    sub = _extract_unit_frame(pre, unit_col, unit, date_col)
-    num = sub[[outcome_col, *met]].apply(pd.to_numeric, errors="coerce").astype(float)
-    out = pd.Series(np.nan, index=sub.index, name=unit, dtype=float)
-    ok = np.isfinite(num.to_numpy()).all(axis=1)
-    if int(ok.sum()) < _MIN_DEWEATHER_ROWS:
-        return out
-    num = num.loc[ok]
-    y = num[outcome_col].to_numpy(dtype=float)
-    cal = _build_calendar_basis(pd.DatetimeIndex(num.index), n_harmonics=2)
-    weather, _ = _build_met_design(num, met, met_head="gam", degree=1, n_knots=6)
-    x = np.hstack([cal, weather])
-    coef, _, mu, sd, _ = _ridge_cv_fit(x, y, alphas=(0.1, 1.0, 10.0, 50.0))
-    k = cal.shape[1]
-    out.loc[ok] = y - _standardize_apply(x, mu, sd)[:, k:] @ coef[k:, 0]
-    return out
 
 
 def _correlation(a: np.ndarray, b: np.ndarray) -> float:
@@ -108,7 +75,7 @@ def select_donors(
     if mode == "chronos":
         if met:
             raise ValueError("met_cols applies to method='correlation' only.")
-        from ..foundation.operators import select_donors_by_embedding
+        select_donors_by_embedding = engine_operation(resolve_engine(mode), "select_donors")
 
         return select_donors_by_embedding(
             df,
@@ -150,9 +117,10 @@ def select_donors(
 
     panel = raw
     if met:
+        remove_weather = engine_operation(resolve_engine("world_model"), "remove_weather")
         panel = pd.DataFrame(
             {
-                u: _remove_weather(pre, u, date_col, unit_col, outcome_col, met)
+                u: remove_weather(pre, u, date_col, unit_col, outcome_col, met, _MIN_DEWEATHER_ROWS)
                 for u in [treated, *pool]
             }
         ).sort_index()
