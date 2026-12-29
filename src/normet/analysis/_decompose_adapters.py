@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 def _decompose_world_model(
     df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
 ) -> pd.DataFrame:
-    from ..world_model._common import _ensure_datetime_frame
+    from ..core.time_align import _ensure_datetime_frame
     from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
     from .normalise import _is_time_feature
 

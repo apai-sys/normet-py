@@ -15,11 +15,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from ..analysis.diagnostics import (
-    _DIRECTIONS,
-    counterfactual_separability_audit,
-    support_audit,
-)
+from ..core.met_coords import _DIRECTIONS, support_audit
+from ..core.separability import counterfactual_separability_audit
 from ..utils._config import DEFAULT_SEED
 from ._common import (
     _align_timestamp,
@@ -1608,11 +1605,18 @@ class SeparableWorldModel:
             out[valid] = np.mean(self._apply_power_decode(z).reshape(-1, nq_eff), axis=1) + bg0
         return out
 
+    def _audit_met_names(self, df: pd.DataFrame) -> list[str]:
+        """Include derived physical coordinates in the same order as the raw matrix."""
+        if self._inter_on:
+            return self._augment_met_physics(df.iloc[:0], self._met_cols)[1]
+        return self._met_cols
+
     def audit(self, df: pd.DataFrame, *, nonlinear: bool = False) -> dict[str, Any]:
         """Run factual separability audit in raw vs learned latent coordinates."""
         self._require_fitted()
         df_v, Y = self._finite_subset(_ensure_datetime_frame(df), self._species, self._met_cols)
         X_met, X_met_raw = self._build_met_features(df_v, fit_state=False)
+        met_names = self._audit_met_names(df_v)
         S = self.encode(Y)
         base_lat, met_lat = self._predict_latent_components(
             self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw
@@ -1627,7 +1631,7 @@ class SeparableWorldModel:
                 X_met_raw,
                 folds=folds,
                 nonlinear=nonlinear,
-                met_names=self._met_cols,
+                met_names=met_names,
                 n_boot=0,
                 seed=self.config.seed,
             )
@@ -1637,13 +1641,14 @@ class SeparableWorldModel:
                 X_met_raw,
                 folds=folds,
                 nonlinear=nonlinear,
-                met_names=self._met_cols,
+                met_names=met_names,
                 n_boot=0,
                 seed=self.config.seed,
             )
 
         def _mk(d: Mapping[str, dict[str, Any]], k: str) -> float:
-            return float(np.nanmean([v[k] for v in d.values()]))
+            values = np.asarray([v[k] for v in d.values()], dtype=float)
+            return float(np.nanmean(values)) if not np.isnan(values).all() else float("nan")
 
         # A met response that changes with the season leaves residual structure that
         # is a product of met and season. The linear RC cannot see it, since the
@@ -1679,16 +1684,7 @@ class SeparableWorldModel:
                 "mean_w2_raw": _mk(raw_sp, "interaction_w2_lb_raw"),
                 "mean_w2_latent": _mk(lat_dim, "interaction_w2_lb_raw"),
                 "mean_rc_season_latent": rc_season,
-                "mean_rc_nonlinear_latent": float(
-                    np.nanmean(
-                        [
-                            np.nan
-                            if v.get("rc_score_nonlinear") is None
-                            else v["rc_score_nonlinear"]
-                            for v in lat_dim.values()
-                        ]
-                    )
-                )
+                "mean_rc_nonlinear_latent": _mk(lat_dim, "rc_score_nonlinear")
                 if nonlinear
                 else float("nan"),
             },
@@ -1707,6 +1703,7 @@ class SeparableWorldModel:
         df_v, Yv = self._finite_subset(_ensure_datetime_frame(df), self._species, self._met_cols)
         n, idx_v = len(df_v), pd.DatetimeIndex(df_v.index)
         X_met, X_met_raw = self._build_met_features(df_v, fit_state=False)
+        met_names = self._audit_met_names(df_v)
         base_lat, met_lat = self._predict_latent_components(
             self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw
         )
@@ -1733,7 +1730,7 @@ class SeparableWorldModel:
                     Xm_h,
                     folds=_day_interleaved_folds(len(yo), block_len=24, n_splits=3, embargo=6),
                     nonlinear=False,
-                    met_names=self._met_cols,
+                    met_names=met_names,
                     n_boot=0,
                     seed=self.config.seed,
                 )

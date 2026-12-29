@@ -1121,7 +1121,7 @@ def _parse_frontmatter(text: str) -> dict[str, str] | None:
 
 def _known_mcp_tools(source: Path) -> set[str] | None:
     try:
-        from ..app.mcp_server import _MCP_METHODS
+        from .mcp_spec import _MCP_METHODS
 
         return {f"normet_{m}" for m, _ in _MCP_METHODS} | {"normet_figure"}
     except Exception:  # noqa: BLE001

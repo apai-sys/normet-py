@@ -403,7 +403,7 @@ class MetPool:
         self, context_tail: pd.DataFrame, future_head: pd.DataFrame
     ) -> dict[str, Any]:
         """O(d) context-to-future step discontinuity check using cached pool 1-step scales."""
-        from ..analysis.diagnostics import _DIRECTIONS
+        from ..core.met_coords import _DIRECTIONS
 
         if len(context_tail) == 0 or len(future_head) == 0 or len(self.df) == 0:
             return {"checked": False}
@@ -466,7 +466,7 @@ class MetPool:
         """Build and cache the standardized cKDTree and threshold once per MetPool configuration."""
         from scipy.spatial import cKDTree
 
-        from ..analysis.diagnostics import _DIRECTIONS
+        from ..core.met_coords import _DIRECTIONS
 
         key = (len(self.df), tuple(num_cols), k_eff, float(quantile))
         if key in self._knn_cache:
@@ -510,7 +510,7 @@ class MetPool:
         context_tail: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Run marginal + multivariate joint support audit (circular-wind aware) against this pool."""
-        from ..analysis.diagnostics import _DIRECTIONS
+        from ..core.met_coords import _DIRECTIONS
 
         num_cols = [
             c
@@ -689,6 +689,11 @@ class ICNResult:
     conditional_quantiles: pd.DataFrame | None = None
     paired_conditional_quantiles: pd.DataFrame | None = None
 
+    @property
+    def df(self) -> pd.DataFrame:
+        """Return the standard result frame, with the same checks as ``to_normet_frame()``."""
+        return self.to_normet_frame()
+
     def to_normet_frame(self, *, include_factual: bool = False) -> pd.DataFrame:
         """The result in the column layout every backend shares.
 
@@ -802,7 +807,7 @@ class ICNDrawBank:
         seed: int | None = None,
     ) -> pd.DataFrame:
         """Audit factual separability across horizon lead-time bins."""
-        from ..analysis.diagnostics import counterfactual_separability_audit
+        from ..core.separability import counterfactual_separability_audit
 
         dir_eff = self.design.direction if direction is None else direction
         if dir_eff not in ("forward", "reverse", "bidirectional"):
@@ -1158,7 +1163,7 @@ def _dir_from_json(d: Mapping[str, Any]) -> _DirResult:
 
 def decompose_icn_uncertainty(bank: ICNDrawBank, *, direction: str | None = None) -> Any:
     """Zero-inference Law-of-Total-Variance decomposition over cached :class:`ICNDrawBank` draws."""
-    from ..analysis.uncertainty import UncDecomposition
+    from ..core.uncertainty_types import UncDecomposition
 
     _, merged = bank._merged_dir(direction)
     n = len(bank.index)
@@ -3311,7 +3316,7 @@ def icn_decompose(
     """In-context meteorological attribution and Shapley decomposition for Chronos."""
     from math import factorial
 
-    from ..analysis.decomposition import (
+    from ..core.attribution import (
         _MET_RESULT_COLUMNS,
         ShapleyInteractionResult,
         _compute_interaction_indices,
@@ -3538,8 +3543,8 @@ def debias_icn_residuals(
     days predicted the residuals of nearby days worse than no correction. ``method="ridge"``
     chooses its penalty on the same folds; ``"extratrees"`` gained little under 60 days.
     """
-    from ..analysis.diagnostics import _align_by_date
-    from ..analysis.normalise import _is_time_feature
+    from ..core.met_coords import _is_time_feature
+    from ..core.time_align import _align_by_date
     from ..utils.cv import blocked_time_cv
 
     if method not in ("ridge", "extratrees"):

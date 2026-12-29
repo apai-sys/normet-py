@@ -9,17 +9,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-
-def _ensure_datetime_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Return a time-sorted copy with a valid :class:`pandas.DatetimeIndex`."""
-    out = df.copy()
-    if not isinstance(out.index, pd.DatetimeIndex):
-        if "date" not in out.columns:
-            raise ValueError("Input DataFrame must have a DatetimeIndex or a 'date' column.")
-        out = out.set_index(pd.to_datetime(out["date"]))
-    if out.index.hasnans:
-        raise ValueError("Input DataFrame index contains NaT timestamps.")
-    return out.sort_index() if not out.index.is_monotonic_increasing else out
+from ..core.time_align import (  # noqa: F401 - compatibility exports
+    _align_timestamp,
+    _ensure_datetime_frame,
+)
 
 
 def _extract_unit_frame(
@@ -37,15 +30,6 @@ def _extract_unit_frame(
 def _calendar_basis_width(span_days: float, n_harmonics: int) -> int:
     k, d = max(1, int(n_harmonics)), float(span_days)
     return 3 + 2 * k + (1 if d >= 90.0 else 0) + (2 * k if d >= 180.0 else 0)
-
-
-def _align_timestamp(ts: str | pd.Timestamp, index: pd.DatetimeIndex | pd.Series) -> pd.Timestamp:
-    """Align ``ts`` to ``index``'s timezone (or strip tz if naive)."""
-    t = pd.Timestamp(ts)
-    tz = index.tz if isinstance(index, pd.DatetimeIndex) else index.dt.tz
-    if tz is None:
-        return t.tz_localize(None) if t.tzinfo is not None else t
-    return t.tz_localize(tz) if t.tzinfo is None else t.tz_convert(tz)
 
 
 def _calendar_basis_state(index: pd.DatetimeIndex, *, n_harmonics: int = 2) -> dict[str, Any]:

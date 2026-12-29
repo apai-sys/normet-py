@@ -323,9 +323,9 @@ class PolicyEffectSummary:
         axes: Sequence[Any] | None = None,
     ) -> Any:
         """Render the two-panel policy falsification figure via :func:`plot_policy_placebo_audit`."""
-        from ..viz.plotting import plot_policy_placebo_audit
+        from ..core import _hooks
 
-        return plot_policy_placebo_audit(
+        return _hooks.plot_policy_placebo_audit(
             self,
             pre_observed=pre_observed,
             title=title,

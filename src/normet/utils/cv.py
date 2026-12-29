@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core import _hooks
+from ..core.exceptions import ConfigError
 from .logging import get_logger
 from .metrics import _DEFAULT_STATS, _stats_from_arrays
 from .prepare import compute_duan_smearing, impute_values, log1p_target
@@ -179,8 +181,7 @@ def cv_score(
         )
     stats_keys = statistic or _DEFAULT_STATS
 
-    from ..model.predict import ml_predict
-    from ..model.train import train_model
+    ml_predict, train_model = _hooks.predict_fn, _hooks.train_fn
 
     logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
     work = df.copy()
@@ -228,6 +229,11 @@ def cv_score(
             labels = np.full(len(fold_work), "embargo", dtype=object)
             labels[tr_idx], labels[te_idx] = "training", "testing"
             fold_work["set"] = labels
+            for col in covariates:
+                if col in fold_work and not fold_work[col].iloc[tr_idx].notna().any():
+                    raise ConfigError(
+                        f"Fold {i} cannot impute {col!r} without training observations."
+                    )
             target_before = fold_work[target].copy()
             fold_work = impute_values(
                 fold_work,

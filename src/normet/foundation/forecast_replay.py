@@ -33,8 +33,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..analysis.verification import crps_from_quantiles, interval_score, pinball_loss
 from ..core.exceptions import DataError
+from ..core.verification import crps_from_quantiles, interval_score, pinball_loss
 from ._quantile_math import mixture_quantiles
 from .calibration import (
     QuantileCalibration,

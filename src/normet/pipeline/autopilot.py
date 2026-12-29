@@ -13,7 +13,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..agent.epistemic import (
+from ..analysis.diagnostics import diagnose_normalisation
+from ..analysis.trend import theil_sen, trend
+from ..core.epistemic import (
     ClaimKind,
     DiagnosticSignals,
     EpistemicAudit,
@@ -24,15 +26,13 @@ from ..agent.epistemic import (
     export_scientific_capsule,
     extract_diagnostic_signals,
 )
-from ..agent.readings import panel_units, role
-from ..agent.research_graph import HypothesisNode, ResearchGraph
-from ..analysis.diagnostics import diagnose_normalisation
-from ..analysis.trend import theil_sen, trend
 from ..core.exceptions import ConfigError, DataError, NormetError
+from ..core.research_graph import HypothesisNode, ResearchGraph
 from ..utils._atomic import atomic_output
 from ..utils.cv import cv_score
 from ..utils.metrics import modStats
 from ..utils.prepare import add_date_variables
+from ..utils.profile import panel_units, role
 from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig
 from .do_all import do_all
 

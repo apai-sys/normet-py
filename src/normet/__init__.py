@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 from importlib import import_module as _import_module
+from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any as _Any
+
+from .core import _hooks
+from .model import _default_predict, _default_train
+
+if _TYPE_CHECKING:
+    import pandas as _pd
+
 
 # Curated first-class public API surfaced in ``__all__``, ``dir(normet)``, star-imports,
 # and assistant ``api_help('')``. Secondary, experimental and low-level symbols are
@@ -212,6 +220,7 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "ChronosMultivariateICLPipeline",
         "CounterfactualResult",
         "CovariateSensitivityCallback",
+        "ICNDesign",
         "ICNDrawBank",
         "InsufficientContextError",
         "IrregularIndexError",
@@ -416,3 +425,85 @@ def __getattr__(name: str) -> _Any:
 
 def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__) | set(_SUBPACKAGES))
+
+
+# Bind lazy providers here, where all layers meet. Direct submodule imports also
+# execute this initializer. No provider resolves its implementation during import.
+def _run_stats(*args: _Any, **kwargs: _Any) -> _pd.DataFrame:
+    from .utils.metrics import modStats
+
+    return modStats(*args, **kwargs)
+
+
+def _scm_fit(frame: _pd.DataFrame, cutoff: _pd.Timestamp) -> dict[str, float]:
+    from .causal.compare import _metrics
+    from .causal.diagnostics import _pre_period_fit
+
+    return {**_metrics(frame, cutoff), **_pre_period_fit(frame, cutoff)}
+
+
+def _build_cli() -> _Any:
+    return _import_module(".app.cli", __name__)._build_cli()
+
+
+def _plot_effect_with_bands(*args: _Any, **kwargs: _Any) -> _Any:
+    from .viz.causal_plots import plot_effect_with_bands
+
+    return plot_effect_with_bands(*args, **kwargs)
+
+
+def _plot_uncertainty_bands(*args: _Any, **kwargs: _Any) -> _Any:
+    from .viz.causal_plots import plot_uncertainty_bands
+
+    return plot_uncertainty_bands(*args, **kwargs)
+
+
+def _plot_event_study(*args: _Any, **kwargs: _Any) -> _Any:
+    from .viz.causal_plots import plot_event_study
+
+    return plot_event_study(*args, **kwargs)
+
+
+def _plot_embedding_diagnostics(*args: _Any, **kwargs: _Any) -> _Any:
+    from .viz.diagnostic_plots import plot_embedding_diagnostics
+
+    return plot_embedding_diagnostics(*args, **kwargs)
+
+
+def _plot_uncertainty(*args: _Any, **kwargs: _Any) -> _Any:
+    from .viz.diagnostic_plots import plot_uncertainty
+
+    return plot_uncertainty(*args, **kwargs)
+
+
+def _plot_rollout(*args: _Any, **kwargs: _Any) -> tuple[_Any, _Any]:
+    from .viz.world_model_plots import plot_rollout
+
+    return plot_rollout(*args, **kwargs)
+
+
+def _plot_separability_landscape(*args: _Any, **kwargs: _Any) -> tuple[_Any, _Any]:
+    from .viz.world_model_plots import plot_separability_landscape
+
+    return plot_separability_landscape(*args, **kwargs)
+
+
+def _plot_policy_placebo_audit(*args: _Any, **kwargs: _Any) -> _Any:
+    from .viz.plotting import plot_policy_placebo_audit
+
+    return plot_policy_placebo_audit(*args, **kwargs)
+
+
+_hooks.predict_fn = _default_predict
+_hooks.train_fn = _default_train
+_hooks.run_stats = _run_stats
+_hooks.scm_fit = _scm_fit
+_hooks.build_cli = _build_cli
+_hooks.plot_effect_with_bands = _plot_effect_with_bands
+_hooks.plot_uncertainty_bands = _plot_uncertainty_bands
+_hooks.plot_event_study = _plot_event_study
+_hooks.plot_embedding_diagnostics = _plot_embedding_diagnostics
+_hooks.plot_uncertainty = _plot_uncertainty
+_hooks.plot_rollout = _plot_rollout
+_hooks.plot_separability_landscape = _plot_separability_landscape
+_hooks.plot_policy_placebo_audit = _plot_policy_placebo_audit

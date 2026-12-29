@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from normet.analysis import verification
 from normet.analysis.verification import _crps_rows, crps_from_quantiles, crps_from_samples
+from normet.core import verification
 
 
 def _reference(vs: np.ndarray, tv: np.ndarray, y: float) -> float:

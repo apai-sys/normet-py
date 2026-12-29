@@ -8,10 +8,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core import _hooks
 from ..utils._lazy import require
 from ..utils.logging import get_logger
-from ..viz import style as S
-from ..viz.style import styled
 
 log = get_logger(__name__)
 __all__ = ["embedding_projection", "plot_embedding_diagnostics", "silhouette_curve"]
@@ -90,7 +89,6 @@ def embedding_projection(
     raise ValueError(f"method must be 'pca' or 'umap', got {method!r}")
 
 
-@styled
 def plot_embedding_diagnostics(
     vectors: Any,
     *,
@@ -102,31 +100,12 @@ def plot_embedding_diagnostics(
     title: str | None = None,
 ) -> Any:
     """Two-panel diagnostic figure: 2-D projection and silhouette curve."""
-    import matplotlib.pyplot as plt
-
-    mat, labels = _as_matrix(vectors)
-    n = mat.shape[0]
-    if groups is not None and len(groups) != n:
-        raise ValueError(f"`groups` has {len(groups)} entries; the input has {n} vectors.")
-    fig, (ax_s, ax_c) = plt.subplots(1, 2, figsize=(10, 4.2), layout="constrained")
-    pts = embedding_projection(vectors, method=method, seed=seed)
-    if groups is None:
-        ax_s.scatter(pts[:, 0], pts[:, 1], color=S.PALETTE[0], alpha=0.8, s=28)
-    else:
-        for i, g in enumerate(sorted(set(groups))):
-            m = np.asarray(groups) == g
-            ax_s.scatter(
-                pts[m, 0], pts[m, 1], color=S.PALETTE[i % len(S.PALETTE)], alpha=0.8, s=28, label=g
-            )
-        S.legend(ax_s)
-    if n <= 20:
-        for i, lab in enumerate(labels):
-            ax_s.annotate(lab, (pts[i, 0], pts[i, 1]), fontsize=7, alpha=0.8)
-    ax_s.set(xlabel="component 1", ylabel="component 2", title=f"{method.upper()} projection")
-    S.grid(ax_s)
-    curve = silhouette_curve(vectors, k_range=k_range, metric=metric, seed=seed)
-    S.line(ax_c, curve["k"], curve["silhouette"], marker="o", ms=4, lw=1.0)
-    ax_c.set(xlabel="k (number of groups)", ylabel="mean silhouette", title="silhouette by k")
-    S.grid(ax_c)
-    fig.suptitle(title or "Site embedding diagnostics")
-    return fig
+    return _hooks.plot_embedding_diagnostics(
+        vectors,
+        method=method,
+        k_range=k_range,
+        metric=metric,
+        seed=seed,
+        groups=groups,
+        title=title,
+    )

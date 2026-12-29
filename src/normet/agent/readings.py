@@ -10,7 +10,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..utils.columns import is_met, is_pollutant
+from ..utils.columns import is_met as is_met
+from ..utils.columns import is_pollutant as is_pollutant
+from ..utils.profile import (
+    _dates,
+    panel_units,
+    role,
+)
 
 TIME_FEATURES = ("date_unix", "day_julian", "weekday", "hour")
 _STATS = ("n", "R2", "r", "RMSE", "MB", "NMB", "FAC2", "COE", "IOA")
@@ -61,16 +67,6 @@ def table(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
     return "\n".join(lines)
 
 
-def role(column: str) -> str:
-    return "pollutant" if is_pollutant(column) else ("met" if is_met(column) else "other")
-
-
-def _dates(df: pd.DataFrame) -> pd.Series | None:
-    if "date" in df.columns:
-        return pd.to_datetime(df["date"], errors="coerce")
-    return pd.Series(df.index, index=df.index) if isinstance(df.index, pd.DatetimeIndex) else None
-
-
 def _date_indexed(df: pd.DataFrame) -> pd.DataFrame:
     if not isinstance(df.index, pd.DatetimeIndex) and "date" in df.columns:
         return df.set_index(pd.to_datetime(df["date"])).drop(columns="date")
@@ -94,19 +90,6 @@ def human_step(step: pd.Timedelta) -> str:
     if secs % 60 == 0:
         return f"{secs // 60}min"
     return f"{secs}s"
-
-
-def panel_units(df: pd.DataFrame) -> tuple[str, int] | None:
-    dates = _dates(df)
-    if dates is None or not dates.duplicated().any():
-        return None
-    for col in df.columns:
-        if col == "date" or pd.api.types.is_numeric_dtype(df[col]):
-            continue
-        n = int(df[col].nunique())
-        if 1 < n < len(df) and not df.assign(_d=dates.values).duplicated(["_d", col]).any():
-            return str(col), n
-    return None
 
 
 def _periods(index: pd.DatetimeIndex) -> tuple[str, str]:

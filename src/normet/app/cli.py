@@ -11,6 +11,7 @@ from typing import Any
 import pandas as pd
 
 from ..core._choices import INTEGRATION_METHODS, SPLIT_METHODS
+from ..io.tables import _load_table as _load_table
 from ..utils._atomic import atomic_output
 from ..utils._lazy import require
 from ..utils.logging import enable_default_logging, get_logger
@@ -19,20 +20,6 @@ log = get_logger(__name__)
 _CALENDAR = ("date_unix", "day_julian", "weekday", "hour")
 _SEED = 7_654_321
 _UNSET = object()
-
-
-def _load_table(path: Path) -> pd.DataFrame:
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(p)
-    s = p.suffix.lower()
-    if s in {".csv", ".txt"}:
-        return pd.read_csv(p, parse_dates=True)
-    if s in {".parquet", ".pq"}:
-        return pd.read_parquet(p)
-    if s in {".feather", ".ft"}:
-        return pd.read_feather(p)
-    raise ValueError(f"Unsupported input format: {s}")
 
 
 def _save_table(

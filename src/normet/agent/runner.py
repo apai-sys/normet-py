@@ -70,10 +70,10 @@ def main(folder: str) -> int:
     try:
         import click
 
-        from normet.app.cli import _build_cli
+        from normet.core import _hooks
 
         try:
-            _build_cli().main(args=job["argv"], prog_name="normet", standalone_mode=False)
+            _hooks.build_cli().main(args=job["argv"], prog_name="normet", standalone_mode=False)
         except click.ClickException as exc:  # a bad option: said as the command line says it
             exc.show()
             state, code = "failed", exc.exit_code

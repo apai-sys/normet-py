@@ -10,8 +10,33 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.met_coords import (  # noqa: F401 - compatibility exports
+    _DIRECTIONS,
+    _is_time_feature,
+    _support_coordinates,
+    support_audit,
+)
+from ..core.separability import (  # noqa: F401 - compatibility exports
+    _best_spread_pred,
+    _block_bootstrap_rc_upper,
+    _interaction_rho_lower_bound,
+    _interaction_w2_lower_bound,
+    _lag_autocorr,
+    _oof_extratrees_predict,
+    _oof_r2_linear,
+    _oof_r2_nonlinear,
+    _oof_r2_raw,
+    _oof_residual_correction_details,
+    _oof_residual_correction_score,
+    _oof_ridge_predict,
+    _power_transform,
+    _rc_from_arrays,
+    counterfactual_separability_audit,
+)
+from ..core.time_align import (
+    _align_by_date as _align_by_date,
+)
 from ..utils._config import DEFAULT_SEED
-from .normalise import _is_time_feature
 
 __all__ = [
     "NormalisationDiagnostics",
@@ -19,19 +44,6 @@ __all__ = [
     "support_audit",
     "diagnose_normalisation",
 ]
-
-
-def _align_by_date(frame: pd.DataFrame) -> pd.DataFrame:
-    """Return a copy indexed by sorted ``pd.DatetimeIndex`` named ``date``."""
-    work = frame.copy()
-    if "date" in work.columns:
-        work["date"] = pd.to_datetime(work["date"], errors="coerce")
-        work = work.loc[work["date"].notna()].set_index("date")
-    elif isinstance(work.index, pd.DatetimeIndex):
-        work.index.name = "date"
-    else:
-        raise ValueError("Input frame must contain a 'date' column or DatetimeIndex.")
-    return work.sort_index()
 
 
 def _prepare_support_frame(
@@ -59,594 +71,6 @@ def _prepare_support_frame(
             f"`{name}` contains none of the numeric meteorological columns {list(met_cols)!r}."
         )
     return work
-
-
-_DIRECTIONS = {
-    "wd",
-    "wd10",
-    "wind_dir",
-    "wind_deg",
-    "wdir",
-    "winddir",
-    "wind_direction",
-    "wind_direction_10m",
-}
-
-
-def _support_coordinates(
-    pool: np.ndarray, target: np.ndarray, columns: list[str]
-) -> tuple[np.ndarray, np.ndarray]:
-    """Give each feature one variance unit, keeping wind distances rotation invariant."""
-    ref, obs = [], []
-    for j, col in enumerate(columns):
-        p, t = pool[:, j : j + 1], target[:, j : j + 1]
-        if col.lower().removesuffix("_era5") in _DIRECTIONS:
-            p, t = np.deg2rad(p % 360), np.deg2rad(t % 360)
-            p = np.hstack((np.cos(p), np.sin(p)))
-            t = np.hstack((np.cos(t), np.sin(t)))
-        centre = p.mean(axis=0)
-        scale = float(np.sqrt(p.var(axis=0).sum()))
-        if scale < 1e-12:
-            scale = 1.0
-        ref.append((p - centre) / scale)
-        obs.append((t - centre) / scale)
-    return np.hstack(ref), np.hstack(obs)
-
-
-def support_audit(
-    df: pd.DataFrame,
-    pool: pd.DataFrame,
-    met_cols: Sequence[str],
-    *,
-    k: int = 10,
-    quantile: float = 0.99,
-) -> dict[str, Any]:
-    """Audit directional A2 range support and multivariate kNN extrapolation of *df* against *pool*."""
-    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
-        raise ValueError("k must be a positive integer.")
-    if not 0 <= quantile <= 1:
-        raise ValueError("quantile must be between zero and one.")
-    requested = list(dict.fromkeys(met_cols))
-    use_cols = [
-        c
-        for c in requested
-        if c in df
-        and c in pool
-        and pd.api.types.is_numeric_dtype(df[c])
-        and pd.api.types.is_numeric_dtype(pool[c])
-        and np.isfinite(pool[c].to_numpy(dtype=float, na_value=np.nan)).any()
-    ]
-    missing = [c for c in requested if c not in use_cols]
-    n_target, n_pool = len(df), len(pool)
-    # Never promote a lower-dimensional projection to a full support claim.
-    # The marginal checks remain useful when the joint check is unavailable.
-    audit: dict[str, Any] = {
-        "status": "unavailable",
-        "requested_cols": requested,
-        "used_cols": use_cols,
-        "missing_cols": missing,
-        "n_pool_complete": 0,
-        "n_target_complete": 0,
-        "support_fraction": float("nan"),
-        "per_col": {},
-        "extrapolation_rate": float("nan"),
-        "knn_threshold": float("nan"),
-        "n_target": n_target,
-        "n_pool": n_pool,
-    }
-    if not use_cols or n_target == 0 or n_pool == 0:
-        return audit
-
-    per_col: dict[str, float] = {}
-    inside_total = cell_total = 0
-    for c in use_cols:
-        p_vals = pd.to_numeric(pool[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-        t_vals = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-        p_fin = p_vals[np.isfinite(p_vals)]
-        ok = np.isfinite(t_vals)
-        if c.lower().removesuffix("_era5") in _DIRECTIONS:
-            # The shortest enclosing arc is the complement of the largest gap.
-            angles = np.sort(p_fin % 360)
-            gaps = np.diff(angles, append=angles[0] + 360)
-            cut = int(gaps.argmax())
-            start = angles[(cut + 1) % len(angles)]
-            ok[ok] = (t_vals[ok] - start) % 360 <= 360 - gaps[cut] + 1e-10
-        else:
-            ok &= (t_vals >= np.min(p_fin)) & (t_vals <= np.max(p_fin))
-        per_col[c] = float(ok.mean()) if len(ok) else 0.0
-        inside_total += int(ok.sum())
-        cell_total += len(ok)
-
-    audit.update(status="partial", per_col=per_col)
-    if missing:
-        return audit
-    audit["support_fraction"] = float(inside_total / cell_total)
-    x_pool = pool[use_cols].to_numpy(dtype=float, na_value=np.nan)
-    x_tgt = df[use_cols].to_numpy(dtype=float, na_value=np.nan)
-    x_pool = x_pool[np.all(np.isfinite(x_pool), axis=1)]
-    tgt_fin_rows = np.all(np.isfinite(x_tgt), axis=1)
-    audit.update(n_pool_complete=len(x_pool), n_target_complete=int(tgt_fin_rows.sum()))
-    if len(x_pool) >= 2:
-        from scipy.spatial import cKDTree
-
-        z_pool, z_tgt_fin = _support_coordinates(x_pool, x_tgt[tgt_fin_rows], use_cols)
-        k_eff = min(max(1, int(k)), len(z_pool) - 1)
-        tree = cKDTree(z_pool)
-        pool_k = np.asarray(tree.query(z_pool, k=k_eff + 1)[0], dtype=float).reshape(
-            len(z_pool), k_eff + 1
-        )[:, -1]
-        knn_thresh = float(np.quantile(pool_k, float(quantile)))
-
-        tgt_extrap = np.ones(n_target, dtype=bool)
-        if np.any(tgt_fin_rows):
-            k_q = min(len(z_pool), k_eff + 1)
-            dists = np.asarray(tree.query(z_tgt_fin, k=k_q)[0], dtype=float).reshape(
-                len(z_tgt_fin), k_q
-            )
-            if k_q == k_eff + 1:
-                tgt_k_fin = np.where(dists[:, 0] <= 1e-12, dists[:, k_eff], dists[:, k_eff - 1])
-            else:
-                tgt_k_fin = dists[:, -1]
-            tgt_extrap[tgt_fin_rows] = tgt_k_fin > knn_thresh + 1e-12
-        audit.update(
-            status="completed" if tgt_fin_rows.any() else "partial",
-            extrapolation_rate=float(np.mean(tgt_extrap)),
-            knn_threshold=knn_thresh,
-        )
-    return audit
-
-
-def _oof_ridge_predict(
-    X: np.ndarray, y: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]]
-) -> np.ndarray:
-    n = len(y)
-    oof_pred = np.full(n, np.nan, dtype=float)
-    if n < 3 or X.shape[1] == 0:
-        return oof_pred
-    for tr_idx, te_idx in list(folds) if folds else [(np.arange(n), np.arange(n))]:
-        x_tr, x_te = X[tr_idx], X[te_idx]
-        mu = x_tr.mean(axis=0)
-        sd = np.where((s := x_tr.std(axis=0)) > 1e-12, s, 1.0)
-        d_tr = np.column_stack([np.ones(len(tr_idx)), (x_tr - mu) / sd])
-        d_te = np.column_stack([np.ones(len(te_idx)), (x_te - mu) / sd])
-        gram = d_tr.T @ d_tr
-        reg = np.eye(gram.shape[0]) * 1e-6
-        reg[0, 0] = 0.0
-        oof_pred[te_idx] = d_te @ np.linalg.solve(gram + reg, d_tr.T @ y[tr_idx])
-    return oof_pred
-
-
-def _oof_r2_raw(y: np.ndarray, oof_pred: np.ndarray) -> float | None:
-    mask = np.isfinite(oof_pred) & np.isfinite(y)
-    if not np.any(mask):
-        return None
-    ym, pm = y[mask], oof_pred[mask]
-    sst = float(np.sum((ym - np.mean(ym)) ** 2))
-    return 0.0 if sst <= 1e-12 else float(1.0 - float(np.sum((ym - pm) ** 2)) / sst)
-
-
-def _oof_r2_linear(
-    X: np.ndarray, y: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]]
-) -> float:
-    r2 = _oof_r2_raw(y, _oof_ridge_predict(X, y, folds))
-    return float(max(0.0, r2)) if r2 is not None else 0.0
-
-
-def _oof_extratrees_predict(
-    X: np.ndarray, y: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, seed: int
-) -> np.ndarray | None:
-    if len(y) < 15 or X.shape[1] == 0 or not folds:
-        return None
-    try:
-        from sklearn.ensemble import ExtraTreesRegressor
-    except ImportError:
-        return None
-    oof_pred = np.full(len(y), np.nan, dtype=float)
-    for idx, (tr_idx, te_idx) in enumerate(folds):
-        if len(tr_idx) < 5 or len(te_idx) == 0:
-            continue
-        reg = ExtraTreesRegressor(
-            n_estimators=40, max_depth=8, min_samples_leaf=3, random_state=int(seed) + idx, n_jobs=1
-        )
-        reg.fit(X[tr_idx], y[tr_idx])
-        oof_pred[te_idx] = reg.predict(X[te_idx])
-    return oof_pred
-
-
-def _oof_r2_nonlinear(
-    X: np.ndarray, y: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, seed: int
-) -> float | None:
-    oof_pred = _oof_extratrees_predict(X, y, folds, seed=seed)
-    if oof_pred is None:
-        return None
-    r2 = _oof_r2_raw(y, oof_pred)
-    return float(max(0.0, r2)) if r2 is not None else None
-
-
-def _power_transform(y: np.ndarray, gamma: float) -> np.ndarray:
-    x = np.maximum(np.asarray(y, dtype=float), 0.0) + 1.0
-    return np.log(x) if abs(gamma) <= 1e-6 else (np.power(x, gamma) - 1.0) / float(gamma)
-
-
-def _rc_from_arrays(r: np.ndarray, c: np.ndarray) -> float:
-    m = np.isfinite(r) & np.isfinite(c)
-    if not np.any(m) or (e0 := float(np.mean(r[m] ** 2))) <= 1e-12:
-        return 0.0
-    return float(max(0.0, (e0 - float(np.mean((r[m] - c[m]) ** 2))) / max(e0, 1e-12)))
-
-
-def _oof_residual_correction_details(
-    X: np.ndarray,
-    r: np.ndarray,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]],
-    *,
-    nonlinear: bool,
-    seed: int,
-) -> tuple[float, float | None, np.ndarray]:
-    if float(np.mean(r**2)) <= 1e-12:
-        return 0.0, (0.0 if nonlinear else None), np.zeros(len(r), dtype=float)
-    c_lin = _oof_ridge_predict(X, r, folds)
-    rc_lin = _rc_from_arrays(r, c_lin)
-    rc_nl = None
-    if nonlinear and len(r) >= 30 and folds and X.shape[1] > 0:
-        c_nl = _oof_extratrees_predict(X, r, folds, seed=seed)
-        if c_nl is not None:
-            rc_nl = _rc_from_arrays(r, c_nl)
-    return rc_lin, rc_nl, c_lin
-
-
-def _oof_residual_correction_score(
-    X: np.ndarray,
-    r: np.ndarray,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]],
-    *,
-    nonlinear: bool,
-    seed: int,
-) -> tuple[float, float | None]:
-    rc_lin, rc_nl, _ = _oof_residual_correction_details(X, r, folds, nonlinear=nonlinear, seed=seed)
-    return rc_lin, rc_nl
-
-
-def _best_spread_pred(
-    X: np.ndarray,
-    r2_target: np.ndarray,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]],
-    *,
-    nonlinear: bool,
-    seed: int,
-) -> tuple[np.ndarray, float]:
-    best_v = _oof_ridge_predict(X, r2_target, folds)
-    r2_lin = _oof_r2_raw(r2_target, best_v)
-    best_r2 = float(r2_lin) if r2_lin is not None else float("-inf")
-    if nonlinear and len(r2_target) >= 30 and folds:
-        v_nl = _oof_extratrees_predict(X, r2_target, folds, seed=seed)
-        if (
-            v_nl is not None
-            and (r2_nl := _oof_r2_raw(r2_target, v_nl)) is not None
-            and float(r2_nl) > best_r2
-        ):
-            best_r2, best_v = float(r2_nl), v_nl
-    return best_v, best_r2
-
-
-def _interaction_rho_lower_bound(
-    X: np.ndarray,
-    r: np.ndarray,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]],
-    *,
-    nonlinear: bool,
-    seed: int,
-) -> tuple[float, float]:
-    if len(r) < 3 or X.shape[1] == 0:
-        return 0.0, 0.0
-    best_v, best_r2 = _best_spread_pred(X, r**2, folds, nonlinear=nonlinear, seed=seed)
-    if not np.isfinite(best_r2) or best_r2 <= 0.0:
-        return 0.0, 0.0
-    mask = np.isfinite(best_v) & np.isfinite(r)
-    if not np.any(mask):
-        return 0.0, 0.0
-    sigma_hat = np.sqrt(np.maximum(best_v[mask], 0.0))
-    return float(
-        np.clip(2.0 * np.var(sigma_hat) / max(float(np.mean(r[mask] ** 2)), 1e-12), 0.0, 1.0)
-    ), float(best_r2)
-
-
-def _interaction_w2_lower_bound(
-    X: np.ndarray,
-    r: np.ndarray,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]],
-    *,
-    nonlinear: bool,
-    seed: int,
-) -> float:
-    n = len(r)
-    if n < 20 or X.shape[1] == 0:
-        return 0.0
-    score, best_r2 = _best_spread_pred(X, r**2, folds, nonlinear=nonlinear, seed=seed)
-    if not np.isfinite(best_r2) or best_r2 <= 0.0 or not np.any(np.isfinite(score)):
-        score = np.full(n, np.nan, dtype=float)
-        for tr, te in folds:
-            if len(tr) == 0 or len(te) == 0:
-                continue
-            mu = np.mean(X[tr], axis=0)
-            sd = np.where((s := np.std(X[tr], axis=0)) > 1e-9, s, 1.0)
-            Z_tr, Z_te = (X[tr] - mu) / sd, (X[te] - mu) / sd
-            try:
-                score[te] = Z_te @ np.linalg.svd(Z_tr, full_matrices=False)[2][0]
-            except np.linalg.LinAlgError:
-                score[te] = Z_te[:, 0]
-
-    ok = np.isfinite(score) & np.isfinite(r)
-    if int(ok.sum()) < 20:
-        return 0.0
-    sc, rv = score[ok], r[ok]
-    rv_c = rv - float(np.mean(rv))
-    denom = max(float(np.mean(rv_c**2)), 1e-12)
-    bins = [
-        b
-        for b in np.array_split(np.argsort(sc, kind="mergesort"), min(6, max(2, len(rv_c) // 25)))
-        if len(b) >= 5
-    ]
-    if len(bins) < 2:
-        return 0.0
-    q_grid = np.linspace(0.05, 0.95, 19)
-
-    def _grouped_w2(vals: np.ndarray) -> float:
-        q_bar = np.quantile(vals, q_grid)
-        w_sum = sum(float(len(b)) for b in bins)
-        return sum(
-            float(len(b)) * float(np.mean((np.quantile(vals[b], q_grid) - q_bar) ** 2))
-            for b in bins
-        ) / max(w_sum, 1.0)
-
-    rng = np.random.default_rng(seed)
-    w2_null = sum(_grouped_w2(rng.permutation(rv_c)) for _ in range(8)) / 8.0
-    return float(np.clip(2.0 * max(0.0, _grouped_w2(rv_c) - w2_null) / denom, 0.0, 1.0))
-
-
-def _block_bootstrap_rc_upper(
-    r: np.ndarray, c_lin: np.ndarray, *, block_length: int, n_boot: int, seed: int
-) -> float:
-    m = np.isfinite(r) & np.isfinite(c_lin)
-    r_m, c_m = r[m], c_lin[m]
-    n_m = len(r_m)
-    if n_m < 10 or n_boot < 1:
-        return float("nan")
-    b = max(1, min(int(block_length), n_m // 2))
-    n_starts, k = n_m - b + 1, int(np.ceil(n_m / b))
-    rng, offsets = np.random.default_rng(seed), np.arange(b)[None, :]
-    boots = [
-        _rc_from_arrays(r_m[idx], c_m[idx])
-        for _ in range(n_boot)
-        if (idx := (rng.integers(0, n_starts, size=k)[:, None] + offsets).ravel()[:n_m]).size
-    ]
-    return float(np.nanpercentile(boots, 95.0))
-
-
-def _lag_autocorr(arr: np.ndarray, lag: int) -> float:
-    if len(arr) <= lag + 2:
-        return float("nan")
-    a, b = arr[:-lag], arr[lag:]
-    return (
-        float("nan")
-        if (float(np.std(a)) <= 1e-12 or float(np.std(b)) <= 1e-12)
-        else float(np.corrcoef(a, b)[0, 1])
-    )
-
-
-def counterfactual_separability_audit(
-    y_obs: np.ndarray,
-    y_fact: np.ndarray,
-    X_met: np.ndarray,
-    *,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]] | None = None,
-    nonlinear: bool = True,
-    met_names: Sequence[str] | None = None,
-    n_boot: int = 200,
-    block_length: int = 24,
-    seed: int = DEFAULT_SEED,
-) -> dict[str, Any]:
-    """Audit residual-reuse validity (RC score, interaction rho/W2 bounds, saturation, per-feature drivers)."""
-    y_o, y_f, X_arr = (
-        np.asarray(y_obs, dtype=float),
-        np.asarray(y_fact, dtype=float),
-        np.asarray(X_met, dtype=float),
-    )
-    if X_arr.ndim == 1:
-        X_arr = X_arr[:, None]
-    if X_arr.shape[0] != len(y_o):
-        raise ValueError(
-            f"Length mismatch between y_obs ({len(y_o)}) and X_met ({X_arr.shape[0]})."
-        )
-    n_features = X_arr.shape[1] if X_arr.ndim == 2 else 0
-    feat_names = (
-        [str(nm) for nm in met_names]
-        if (met_names is not None and len(met_names) == n_features)
-        else [f"x{j}" for j in range(n_features)]
-    )
-
-    ok = np.isfinite(y_o) & np.isfinite(y_f)
-    if X_arr.shape[1] > 0:
-        ok &= np.all(np.isfinite(X_arr), axis=1)
-    n_ok = int(ok.sum())
-    if n_ok < 10:
-        nan = float("nan")
-        return {
-            "n_obs": n_ok,
-            "rc_score_linear": nan,
-            "rc_score_nonlinear": nan if nonlinear else None,
-            "rc_score_linear_upper95": nan,
-            "rc_score_last_block": nan,
-            "interaction_rho_lb_raw": nan,
-            "interaction_rho_lb_log": nan,
-            "interaction_w2_lb_raw": nan,
-            "interaction_w2_lb_log": nan,
-            "optimal_power_gamma": nan,
-            "interaction_rho_lb_optimal_power": nan,
-            "spread_r2_raw": nan,
-            "spread_r2_log": nan,
-            "floor_saturation_rate": nan,
-            "ceiling_saturation_rate": nan,
-            "residual_fresh_share": nan,
-            "rc_by_feature": {},
-            "rho_lb_by_feature": {},
-            "top_rc_feature": None,
-            "top_interaction_feature": None,
-            "recommended_coordinate": "insufficient_data",
-        }
-
-    yo, yf, Xm = y_o[ok], y_f[ok], X_arr[ok]
-    use_folds: list[tuple[np.ndarray, np.ndarray]]
-    if folds is not None:
-        if bool(np.all(ok)):
-            use_folds = list(folds)
-        else:
-            remap = np.full(len(ok), -1, dtype=np.int64)
-            remap[np.flatnonzero(ok)] = np.arange(n_ok, dtype=np.int64)
-            remapped: list[tuple[np.ndarray, np.ndarray]] = []
-            for tr_i, te_i in folds:
-                tr_arr = np.asarray(tr_i, dtype=np.int64)
-                te_arr = np.asarray(te_i, dtype=np.int64)
-                tr_arr = tr_arr[(tr_arr >= 0) & (tr_arr < len(ok))]
-                te_arr = te_arr[(te_arr >= 0) & (te_arr < len(ok))]
-                tr_m, te_m = remap[tr_arr], remap[te_arr]
-                tr_m, te_m = tr_m[tr_m >= 0], te_m[te_m >= 0]
-                if tr_m.size >= 3 and te_m.size >= 1:
-                    remapped.append((tr_m, te_m))
-            use_folds = remapped or [(np.arange(n_ok), np.arange(n_ok))]
-    elif n_ok >= 15:
-        edges = np.linspace(0, n_ok, min(3, n_ok // 5) + 1, dtype=int)
-        all_idx = np.arange(n_ok)
-        use_folds = [
-            (np.concatenate([all_idx[:s], all_idx[e:]]), np.arange(s, e))
-            for s, e in zip(edges[:-1], edges[1:], strict=True)
-            if e > s and (s > 0 or e < n_ok)
-        ] or [(all_idx, all_idx)]
-    else:
-        all_idx = np.arange(n_ok)
-        use_folds = [(all_idx, all_idx)]
-
-    r_raw = yo - yf
-    rc_lin, rc_nl, c_lin = _oof_residual_correction_details(
-        Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed
-    )
-    rc_upper95 = _block_bootstrap_rc_upper(
-        r_raw, c_lin, block_length=block_length, n_boot=n_boot, seed=seed
-    )
-    rc_last = (
-        _rc_from_arrays(r_raw[use_folds[-1][1]], c_lin[use_folds[-1][1]])
-        if (len(use_folds) >= 2 and len(use_folds[-1][1]) > 0)
-        else rc_lin
-    )
-
-    rho_raw, spread_r2_raw = _interaction_rho_lower_bound(
-        Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed
-    )
-    w2_raw = _interaction_w2_lower_bound(Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed)
-
-    if bool(np.all(yo >= -1e-9)) and bool(np.all(yf >= -1e-9)):
-        r_log = np.log1p(np.maximum(yo, 0.0)) - np.log1p(np.maximum(yf, 0.0))
-        rho_log, spread_r2_log = _interaction_rho_lower_bound(
-            Xm, r_log, use_folds, nonlinear=nonlinear, seed=seed
-        )
-        w2_log = _interaction_w2_lower_bound(Xm, r_log, use_folds, nonlinear=nonlinear, seed=seed)
-        opt_gamma, rho_opt = 0.0, float("inf")
-        for g in (0.0, 0.25, 0.5, 0.75, 1.0):
-            rho_g, _ = _interaction_rho_lower_bound(
-                Xm,
-                _power_transform(yo, g) - _power_transform(yf, g),
-                use_folds,
-                nonlinear=nonlinear,
-                seed=seed,
-            )
-            if rho_g < rho_opt - 1e-12:
-                opt_gamma, rho_opt = float(g), float(rho_g)
-    else:
-        rho_log = spread_r2_log = w2_log = float("nan")
-        opt_gamma, rho_opt = 1.0, float(rho_raw)
-
-    hi, lo = float(np.nanmax(yo)), float(np.nanmin(yo))
-    rng_y = hi - lo
-    if lo >= -1e-9:
-        med_abs = float(np.median(np.abs(yo)))
-        floor_rate = float(np.mean(yo <= (max(1e-6, 0.01 * med_abs) if med_abs > 1e-6 else 1e-6)))
-        if floor_rate == 0.0 and rng_y > 1e-12:
-            n_lo = int(np.sum(yo <= lo + max(1e-7, 1e-5 * rng_y)))
-            if n_lo >= max(3, int(0.02 * n_ok)):
-                floor_rate = float(n_lo / n_ok)
-    else:
-        floor_rate = 0.0
-    ceiling_rate = (
-        1.0
-        if rng_y <= 1e-12
-        else (
-            0.0
-            if (n_hi := int(np.sum(yo >= hi - max(1e-7, 1e-5 * rng_y)))) <= 1
-            else float(n_hi / n_ok)
-        )
-    )
-
-    ac1 = _lag_autocorr(r_raw, 1)
-    fresh_share = (
-        float(np.clip(1.0 - max(0.0, ac1), 0.0, 1.0)) if np.isfinite(ac1) else float("nan")
-    )
-
-    rc_by_feature = {
-        fname: float(
-            _oof_residual_correction_score(
-                Xm[:, [j]], r_raw, use_folds, nonlinear=False, seed=seed
-            )[0]
-        )
-        for j, fname in enumerate(feat_names)
-    }
-    rho_lb_by_feature = {
-        fname: float(
-            _interaction_rho_lower_bound(Xm[:, [j]], r_raw, use_folds, nonlinear=False, seed=seed)[
-                0
-            ]
-        )
-        for j, fname in enumerate(feat_names)
-    }
-    top_rc = max(rc_by_feature, key=rc_by_feature.__getitem__) if rc_by_feature else None
-    top_inter = (
-        max(rho_lb_by_feature, key=rho_lb_by_feature.__getitem__) if rho_lb_by_feature else None
-    )
-
-    if np.isfinite(rho_log):
-        if rho_raw >= 0.15 and rho_log >= 0.15:
-            rec_coord = "conserved_or_rank"
-        elif rho_raw >= 0.05 and rho_log < 0.6 * rho_raw:
-            rec_coord = "log1p"
-        elif rho_raw < 0.05 and rho_log < 0.05:
-            rec_coord = "raw_or_log"
-        else:
-            rec_coord = "log1p" if rho_log < rho_raw else "raw"
-    else:
-        rec_coord = "conserved_or_rank" if rho_raw >= 0.15 else "raw"
-
-    return {
-        "n_obs": n_ok,
-        "rc_score_linear": float(rc_lin),
-        "rc_score_nonlinear": float(rc_nl) if rc_nl is not None else None,
-        "rc_score_linear_upper95": float(rc_upper95),
-        "rc_score_last_block": float(rc_last),
-        "interaction_rho_lb_raw": float(rho_raw),
-        "interaction_rho_lb_log": float(rho_log),
-        "interaction_w2_lb_raw": float(w2_raw),
-        "interaction_w2_lb_log": float(w2_log),
-        "optimal_power_gamma": float(opt_gamma),
-        "interaction_rho_lb_optimal_power": float(rho_opt),
-        "spread_r2_raw": float(spread_r2_raw),
-        "spread_r2_log": float(spread_r2_log),
-        "floor_saturation_rate": float(floor_rate),
-        "ceiling_saturation_rate": float(ceiling_rate),
-        "residual_fresh_share": float(fresh_share),
-        "rc_by_feature": rc_by_feature,
-        "rho_lb_by_feature": rho_lb_by_feature,
-        "top_rc_feature": top_rc,
-        "top_interaction_feature": top_inter,
-        "recommended_coordinate": rec_coord,
-    }
 
 
 @dataclass
@@ -856,17 +280,13 @@ def diagnose_normalisation(
         y_norm[valid],
     )
     X_df = met_al[inferred].apply(pd.to_numeric, errors="coerce")
-    X_mat = X_df.fillna(X_df.mean(axis=0).fillna(0.0)).to_numpy(dtype=np.float64)
+    X_mat = X_df.to_numpy(dtype=np.float64, na_value=np.nan)
 
     n = len(y_obs)
-    folds = (
-        list(
-            blocked_time_cv(
-                pd.DataFrame({"date": norm_al.index}), n_splits=min(3, n // 5), embargo=0
-            )
+    folds = list(
+        blocked_time_cv(
+            pd.DataFrame({"date": norm_al.index}), n_splits=max(2, min(3, n // 5)), embargo=0
         )
-        if (n >= 15 and min(3, n // 5) >= 2)
-        else []
     )
     r2_obs_lin, r2_norm_lin = (
         _oof_r2_linear(X_mat, y_obs, folds),
@@ -974,6 +394,7 @@ def diagnose_normalisation(
                 "p95_rse": float(np.percentile(rse, 95.0)),
             }
 
+    prediction_error: str | None = None
     y_fact: np.ndarray | None = None
     if "factual" in norm_al.columns:
         cand_f = pd.to_numeric(norm_al["factual"], errors="coerce").to_numpy(dtype=float)
@@ -985,7 +406,9 @@ def diagnose_normalisation(
             from ..utils.prepare import compute_duan_smearing
 
             cand_f = np.asarray(ml_predict(model, met_al, num_threads=1), dtype=float)
-            if len(cand_f) == len(y_obs):
+            if cand_f.shape != y_obs.shape:
+                prediction_error = "Expected one factual prediction per observed row."
+            else:
                 fin_cf = np.isfinite(cand_f) & np.isfinite(y_obs)
                 need_expm1 = False
                 if isinstance(log_transform, bool):
@@ -1010,8 +433,9 @@ def diagnose_normalisation(
                             ref_m = np.ones(len(y_obs), dtype=bool)
                             if "set" in met_al.columns:
                                 tr_cand = (met_al["set"].to_numpy() == "training") & fin_cf
-                                if np.any(tr_cand):
-                                    ref_m = tr_cand
+                                if not np.any(tr_cand):
+                                    raise ValueError("No finite training residuals for smearing.")
+                                ref_m = tr_cand
                             phi = compute_duan_smearing(
                                 np.log1p(np.maximum(y_obs[ref_m], 0.0)), cand_f[ref_m]
                             )
@@ -1019,8 +443,8 @@ def diagnose_normalisation(
                     else:
                         cand_f = np.clip(np.expm1(cand_f), 0.0, None)
                 y_fact = cand_f
-        except Exception:
-            y_fact = None
+        except Exception as exc:
+            prediction_error = f"{type(exc).__name__}: {exc}"
 
     residual_diag: dict[str, float] | None = None
     cf_diag: dict[str, Any] | None = None
@@ -1051,23 +475,25 @@ def diagnose_normalisation(
                         }
                     )
         if n_cf >= 10:
-            sub_folds = (
-                folds
-                if (bool(np.all(ok_f)) and folds)
-                else list(
+            # Build internal folds on the actual pairs. A whole missing weather
+            # block must not become an empty, implicitly in-sample holdout.
+            paired = ok_f & np.isfinite(X_mat).all(axis=1)
+            n_paired = int(paired.sum())
+            sub_folds = None
+            if paired.all():
+                sub_folds = folds
+            elif n_paired >= 10:
+                sub_folds = list(
                     blocked_time_cv(
-                        pd.DataFrame({"date": norm_al.index[ok_f]}),
-                        n_splits=min(3, n_cf // 5),
+                        pd.DataFrame({"date": norm_al.index[paired]}),
+                        n_splits=min(3, n_paired // 5),
                         embargo=0,
                     )
                 )
-                if (n_cf >= 15 and min(3, n_cf // 5) >= 2)
-                else None
-            )
             cf_diag = counterfactual_separability_audit(
-                y_obs[ok_f],
-                y_fact[ok_f],
-                X_mat[ok_f],
+                y_obs[paired],
+                y_fact[paired],
+                X_mat[paired],
                 folds=sub_folds,
                 nonlinear=nonlinear_mrf,
                 met_names=inferred,
@@ -1080,6 +506,11 @@ def diagnose_normalisation(
         "separability": "completed" if cf_diag is not None else "insufficient data",
         "eiv": "insufficient data" if audit_eiv else "disabled",
     }
+    if cf_diag is not None and cf_diag.get("status") == "unavailable":
+        prediction_error = cf_diag["reason"]
+    if prediction_error is not None:
+        audit_status["separability"] = "unavailable"
+        audit_status["separability_reason"] = prediction_error
     med_diag: dict[str, Any] | None = None
     resolved_temp = (
         temp_col

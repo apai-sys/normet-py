@@ -7,6 +7,7 @@ import gzip
 import io
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -50,6 +51,20 @@ _NUMERIC_DMY = re.compile(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})")
 _CLOCK_ONLY = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s*$")
 _CJK_DATE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?")
 _CJK_TIME = re.compile(r"(\d{1,2})\s*[时點点]\s*(?:(\d{1,2})\s*分)?\s*(?:(\d{1,2})\s*秒)?")
+
+
+def _load_table(path: Path) -> pd.DataFrame:
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(p)
+    s = p.suffix.lower()
+    if s in {".csv", ".txt"}:
+        return pd.read_csv(p, parse_dates=True)
+    if s in {".parquet", ".pq"}:
+        return pd.read_parquet(p)
+    if s in {".feather", ".ft"}:
+        return pd.read_feather(p)
+    raise ValueError(f"Unsupported input format: {s}")
 
 
 def _key(name: Any) -> str:

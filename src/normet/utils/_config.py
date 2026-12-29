@@ -8,8 +8,9 @@ from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ..core.constants import DEFAULT_SEED as DEFAULT_SEED
+
 T = TypeVar("T")
-DEFAULT_SEED = 7654321
 _SCHEDULER_VARS = (
     "SLURM_CPUS_PER_TASK",
     "SLURM_CPUS_ON_NODE",

@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core import time_align
 from .calibration import (
     AdaptiveConformalCalibrator,
     CalibratedEstimator,
@@ -42,10 +43,7 @@ __all__ = [
 
 
 def _align_timestamp(value: str | pd.Timestamp, index: pd.DatetimeIndex) -> pd.Timestamp:
-    ts, tz = pd.Timestamp(value), index.tz
-    if tz is None:
-        return ts.tz_localize(None) if ts.tzinfo is not None else ts
-    return ts.tz_localize(tz) if ts.tzinfo is None else ts.tz_convert(tz)
+    return time_align._align_timestamp(value, index)
 
 
 def _pivot_panel(

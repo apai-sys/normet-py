@@ -12,6 +12,8 @@ import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError
 from ..core.hac import _andrews_bartlett_lags, _default_hac_lags
+from ..core.time_align import _align_timestamp
+from ..core.time_align import _ensure_dated_frame as _ensure_dated_frame
 from ..utils._config import DEFAULT_SEED
 from ..utils.prepare import add_date_variables, process_date
 from .normalise import (
@@ -36,23 +38,6 @@ __all__ = [
 ]
 
 _DEFAULT_TIME_COLS: tuple[str, ...] = ("date_unix", "day_julian", "weekday", "hour")
-
-
-def _ensure_dated_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Return a copy sorted by a clean ``date`` column."""
-    if not isinstance(df, pd.DataFrame) or df.empty:
-        raise DataError("Input DataFrame must be non-empty.")
-    work = df.copy()
-    if "date" not in work.columns:
-        if isinstance(work.index, pd.DatetimeIndex):
-            work = work.reset_index().rename(columns={work.index.name or "index": "date"})
-        else:
-            raise DataError("Input DataFrame must contain a 'date' column or DatetimeIndex.")
-    work["date"] = pd.to_datetime(work["date"], errors="coerce")
-    work = work.loc[work["date"].notna()].sort_values("date").reset_index(drop=True)
-    if work.empty:
-        raise DataError("Input DataFrame contains no valid timestamps.")
-    return work
 
 
 def _temp_to_celsius(values: np.ndarray, temp_unit: str = "auto") -> tuple[np.ndarray, str]:
@@ -1224,11 +1209,7 @@ def _evaluate_switch_rdd(
     keep_idx, run_parts, post_parts = [], [], []
     centers = set()
     for raw_d in switch_dates:
-        ts = pd.Timestamp(raw_d)
-        if dates.tz is not None and ts.tz is None:
-            ts = ts.tz_localize(dates.tz)
-        elif dates.tz is None and ts.tz is not None:
-            ts = ts.tz_localize(None)
+        ts = _align_timestamp(raw_d, dates)
         centers.add(float(ts.value) / 1e9)
     centers_sorted = sorted(centers)
     for j, center in enumerate(centers_sorted):

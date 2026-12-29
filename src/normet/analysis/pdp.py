@@ -140,7 +140,7 @@ def _wm_setup(
     target: str | None,
     training_only: bool,
 ) -> tuple[pd.DataFrame, list[str], list[str], int, np.ndarray, np.ndarray]:
-    from ..world_model._common import _ensure_datetime_frame
+    from ..core.time_align import _ensure_datetime_frame
 
     model._require_fitted()
     df_s = _ensure_datetime_frame(_training_rows(df, training_only))

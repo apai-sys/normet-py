@@ -811,7 +811,7 @@ def plot_anomaly_scores(
     """Plot a series above its anomaly scores, shading the detected ``events``."""
     import matplotlib.pyplot as plt
 
-    from ..world_model._common import _ensure_datetime_frame
+    from ..core.time_align import _ensure_datetime_frame
 
     df_s = _ensure_datetime_frame(df)
     if value_col not in df_s.columns:

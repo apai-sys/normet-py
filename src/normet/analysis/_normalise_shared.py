@@ -13,6 +13,11 @@ import pandas as pd
 
 from ..core._choices import INTEGRATION_METHODS
 from ..core.exceptions import ConfigError
+from ..core.met_coords import (  # noqa: F401 - compatibility exports
+    _TIME_VARS_CYCLICAL,
+    _TIME_VARS_EXACT,
+    _is_time_feature,
+)
 from ..utils._config import resolve_config
 
 _CROSSFIT_DEFAULT_EMBARGO = 24
@@ -30,53 +35,9 @@ _DML_ANNUAL_CALENDAR_COVARIATES: frozenset[str] = frozenset(
         "day_julian_cos",
     }
 )
-_TIME_VARS_EXACT: frozenset[str] = frozenset(
-    {
-        "date_unix",
-        "day_julian",
-        "weekday",
-        "hour",
-        "month",
-        "year",
-        "dayofyear",
-        "dayofweek",
-        "day_of_year",
-        "day_of_week",
-        "doy",
-        "dow",
-        "week",
-        "quarter",
-        "season",
-        "trend",
-        "time_trend",
-    }
-)
-_TIME_VARS_CYCLICAL: frozenset[str] = frozenset(
-    {
-        "hour_sin",
-        "hour_cos",
-        "dow_sin",
-        "dow_cos",
-        "doy_sin",
-        "doy_cos",
-        "weekday_sin",
-        "weekday_cos",
-        "day_julian_sin",
-        "day_julian_cos",
-        "month_sin",
-        "month_cos",
-        "week_sin",
-        "week_cos",
-    }
-)
 
 #: ``DataFrame.attrs`` key under which :func:`normalise` records its integration route.
 INTEGRATION_ATTR = "normalise_integration"
-
-
-def _is_time_feature(col: str) -> bool:
-    low = str(col).strip().lower()
-    return low in _TIME_VARS_EXACT or low in _TIME_VARS_CYCLICAL
 
 
 def _world_model_met_cols(

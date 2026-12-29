@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import numbers
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from ..core import _hooks
+from ..core.exceptions import ConfigError
+from ..core.protocols import HasFeatureNames, HasMetFeatures
 from ..utils._config import DEFAULT_SEED, resolve_workers
 from ..utils.logging import get_logger
 
@@ -44,9 +47,8 @@ def _sort_by_importance(
 
 def model_feature_names(model: Any) -> list[str]:
     """Extract predictor column names in the model's exact training order."""
-    from ..world_model.latent_wm import SeparableWorldModel
 
-    if isinstance(model, SeparableWorldModel):
+    if isinstance(model, HasMetFeatures):
         if getattr(model, "_met_cols", None) is not None:
             return [str(c) for c in model._met_cols]
         raise AttributeError("SeparableWorldModel must be fitted before extracting features.")
@@ -81,7 +83,7 @@ def model_feature_names(model: Any) -> list[str]:
 
     if (
         model_type in {"sklearn", "rf"}
-        or hasattr(model, "feature_names_in_")
+        or isinstance(model, HasFeatureNames)
         or hasattr(model, "feature_name_")
     ):
         for attr in ("feature_names_in_", "feature_name_"):
@@ -98,9 +100,8 @@ def model_feature_names(model: Any) -> list[str]:
 
 def extract_features(model: Any, importance_ascending: bool = False) -> list[str]:
     """Extract and sort predictor feature names by model importance."""
-    from ..world_model.latent_wm import SeparableWorldModel
 
-    if isinstance(model, SeparableWorldModel):
+    if isinstance(model, HasMetFeatures):
         return model_feature_names(model)
 
     model_type = getattr(model, "backend", None)
@@ -142,7 +143,7 @@ def extract_features(model: Any, importance_ascending: bool = False) -> list[str
         except Exception as e:
             raise AttributeError("LightGBM model does not expose feature names/importances.") from e
 
-    if model_type in {"sklearn", "rf"} or hasattr(model, "feature_names_in_"):
+    if model_type in {"sklearn", "rf"} or isinstance(model, HasFeatureNames):
         try:
             fn = list(model.feature_names_in_)
         except Exception as e:
@@ -211,8 +212,6 @@ def permutation_importance(
     n_cores: int | None = None,
 ) -> pd.DataFrame:
     """Out-of-sample (optionally block-permuted) permutation feature importance."""
-    from ..model.predict import ml_predict
-    from ..world_model.latent_wm import SeparableWorldModel
 
     metric_key = str(metric).strip().upper()
     if metric_key not in {"RMSE", "MGE", "MAE", "NSE", "R2"}:
@@ -246,12 +245,10 @@ def permutation_importance(
         raise ValueError("No evaluation covariates found in `df`.")
 
     work = df
-    if (
-        "set" in work.columns
-        and subset not in (None, "all")
-        and not (sub_df := work.loc[work["set"] == subset]).empty
-    ):
-        work = sub_df
+    if "set" in work.columns and subset not in (None, "all"):
+        work = work.loc[work["set"] == subset]
+        if work.empty:
+            raise ConfigError(f"No rows in the requested subset {subset!r}.")
     work = work.copy()
     if "date" not in work.columns and isinstance(work.index, pd.DatetimeIndex):
         work["date"] = work.index
@@ -263,15 +260,14 @@ def permutation_importance(
     y_true = np.expm1(y_raw) if log_transform else y_raw
     n_cores_eff = resolve_workers(n_cores)
 
-    is_world_model = isinstance(model, SeparableWorldModel)
-    wm_model: SeparableWorldModel | None = None
+    wm_model = model if isinstance(model, HasMetFeatures) else None
     wm_cal: np.ndarray | None = None
     wm_base_lat: np.ndarray | None = None
     wm_species_idx = 0
-    if is_world_model:
-        from ..world_model._common import _ensure_datetime_frame
+    if wm_model is not None:
+        from ..core.time_align import _ensure_datetime_frame
 
-        wm = wm_model = cast(SeparableWorldModel, model)
+        wm = wm_model
         observed_met = wm._met_observed(work)
         work, y_true = work.loc[observed_met].reset_index(drop=True), y_true[observed_met]
         if work.empty:
@@ -287,7 +283,7 @@ def permutation_importance(
         ).reshape(-1)
     else:
         base_pred = _invert_log(
-            np.asarray(ml_predict(model, work, num_threads=n_cores_eff), dtype=float),
+            np.asarray(_hooks.predict_fn(model, work, num_threads=n_cores_eff), dtype=float),
             log_transform,
             back_transform,
             sf,
@@ -317,8 +313,8 @@ def permutation_importance(
                 )
             X_stack[col] = col_vals[perm_idx]
             y_stack: np.ndarray
-            if is_world_model:
-                assert wm_model is not None and wm_cal is not None and wm_base_lat is not None
+            if wm_model is not None:
+                assert wm_cal is not None and wm_base_lat is not None
                 X_met_b, X_met_raw_b = wm_model._build_met_features(
                     X_stack,
                     fit_state=False,
@@ -340,7 +336,9 @@ def permutation_importance(
                 ).reshape(-1)
             else:
                 y_stack = _invert_log(
-                    np.asarray(ml_predict(model, X_stack, num_threads=n_cores_eff), dtype=float),
+                    np.asarray(
+                        _hooks.predict_fn(model, X_stack, num_threads=n_cores_eff), dtype=float
+                    ),
                     log_transform,
                     back_transform,
                     sf,

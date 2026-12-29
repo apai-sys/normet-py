@@ -139,7 +139,7 @@ class Tools:
     def _table(path: str) -> pd.DataFrame:
         from pathlib import Path
 
-        from normet.app.cli import _load_table
+        from ..io.tables import _load_table
 
         return _load_table(Path(path))
 

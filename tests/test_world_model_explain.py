@@ -62,10 +62,21 @@ def test_ale_accepts_a_world_model(wm_and_panel) -> None:
     assert 0.9 * len(df) <= n_binned <= len(df)
 
 
-def test_permutation_importance_accepts_a_world_model(wm_and_panel) -> None:
+@pytest.fixture(scope="module")
+def wm_and_holdout(wm_and_panel):
+    wm, train = wm_and_panel
+    # Exercise the default testing subset on later, independently generated rows.
+    held = _panel(n=len(train), seed=12)
+    held["date"] += pd.Timedelta(days=len(train))
+    held["set"] = "testing"
+    assert train.date.max() < held.date.min()
+    return wm, held
+
+
+def test_permutation_importance_accepts_a_world_model(wm_and_holdout) -> None:
     from normet.utils.features import permutation_importance
 
-    wm, df = wm_and_panel
+    wm, df = wm_and_holdout
     out = permutation_importance(
         df, wm, target="value", covariates=["ws", "temp"], metric="RMSE", n_repeats=3, seed=3
     )
@@ -75,7 +86,7 @@ def test_permutation_importance_accepts_a_world_model(wm_and_panel) -> None:
     assert imp["ws"] > imp["temp"] > 0.0
 
 
-def test_permutation_importance_batches_repeats_against_a_world_model(wm_and_panel) -> None:
+def test_permutation_importance_batches_repeats_against_a_world_model(wm_and_holdout) -> None:
     """More repeats than one stack holds must still line up.
 
     ``per_block = 1_000_000 // n`` rows are stacked per prediction call. The
@@ -85,7 +96,7 @@ def test_permutation_importance_batches_repeats_against_a_world_model(wm_and_pan
     """
     from normet.utils.features import permutation_importance
 
-    wm, df = wm_and_panel
+    wm, df = wm_and_holdout
     per_block = max(1, 1_000_000 // len(df))
     n_repeats = per_block + 1
     out = permutation_importance(

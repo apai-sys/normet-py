@@ -9,6 +9,8 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from ..core import _hooks
+from ..core.exceptions import ConfigError
 from ._config import DEFAULT_SEED
 from .logging import get_logger
 
@@ -355,11 +357,7 @@ def modStats(
     if weekday_start not in (0, 1):
         raise ValueError(f"`weekday_start` must be 0 or 1, got {weekday_start!r}.")
     stat_list = statistic or _DEFAULT_STATS
-    base_pred: Callable[..., np.ndarray]
-    if predictor is None:
-        from ..model.predict import ml_predict as base_pred
-    else:
-        base_pred = predictor
+    base_pred = _hooks.predict_fn if predictor is None else predictor
 
     df_eval, predict_fn = (
         _wrap_log_predictor(
@@ -581,7 +579,7 @@ def compare_models(
     """Compare two models on aligned observations via block bootstrap and Diebold-Mariano test."""
     from scipy import stats as _stats
 
-    from ..model.predict import ml_predict
+    ml_predict = _hooks.predict_fn
 
     valid_metrics = {"RMSE", "MGE", "MAE", "NSE", "R2", "KGE"}
     metric_norm = (
@@ -610,19 +608,21 @@ def compare_models(
         raise ValueError(f"Target column '{target}' not found in DataFrame.")
 
     work = df
-    if (
-        "set" in work.columns
-        and subset not in (None, "all")
-        and not (sub_df := work.loc[work["set"] == subset]).empty
-    ):
-        work = sub_df
+    if "set" in work.columns and subset not in (None, "all"):
+        work = work.loc[work["set"] == subset]
+        if work.empty:
+            raise ConfigError(f"No rows in the requested subset {subset!r}.")
     work = work.copy()
     if "date" in work.columns and pd.api.types.is_datetime64_any_dtype(work["date"]):
         work = work.sort_values("date", kind="stable")
 
     y_raw = _numeric_column(work[target])
-    pa = np.asarray((predictor_a or ml_predict)(model_a, work), dtype=float).reshape(-1)
-    pb = np.asarray((predictor_b or ml_predict)(model_b, work), dtype=float).reshape(-1)
+    pa = np.asarray(
+        (ml_predict if predictor_a is None else predictor_a)(model_a, work), dtype=float
+    ).reshape(-1)
+    pb = np.asarray(
+        (ml_predict if predictor_b is None else predictor_b)(model_b, work), dtype=float
+    ).reshape(-1)
     if log_transform_a:
         pa = _invert_log_vals(pa, back_transform, float(smearing_a))
     if log_transform_b:

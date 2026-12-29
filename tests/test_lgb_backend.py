@@ -34,7 +34,9 @@ class _StubBooster:
     def __init__(self, feature_names: list[str]) -> None:
         self._feature_names = feature_names
 
-    def predict(self, X: np.ndarray) -> np.ndarray:
+    def predict(self, X: np.ndarray, *, num_threads: int | None = None) -> np.ndarray:
+        # The macOS mixed-OpenMP guard may cap an unspecified thread count.
+        assert num_threads in (None, 1)
         return np.zeros(len(X))
 
     def feature_name(self) -> list[str]:
@@ -47,7 +49,9 @@ class _StubBooster:
 class _EchoBooster(_StubBooster):
     """Booster that returns its first predictor, so the input is observable."""
 
-    def predict(self, X: np.ndarray) -> np.ndarray:
+    def predict(self, X: np.ndarray, *, num_threads: int | None = None) -> np.ndarray:
+        # The macOS mixed-OpenMP guard may cap an unspecified thread count.
+        assert num_threads in (None, 1)
         return np.asarray(X[:, 0], dtype=float)
 
 

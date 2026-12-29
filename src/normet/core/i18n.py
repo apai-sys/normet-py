@@ -178,15 +178,47 @@ def translate(text: str, lang: str, catalogue: Catalogue | None = None) -> str |
     return None
 
 
+_extra_texts: dict[str, str] = {}
+
+
+def register_translation_bundle(lang: str, texts: dict[str, str]) -> None:
+    """Extend or override Chinese translations, including reverse name lookups."""
+    from string import Formatter
+
+    from .exceptions import ConfigError
+
+    if lang != "zh":
+        raise ConfigError(f"Translation bundles require target language 'zh', got {lang!r}.")
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in texts.items()):
+        raise ConfigError("Translation keys and values must be strings.")
+    # Compile before changing the live catalogue, so a bad pattern cannot poison it.
+    try:
+        for key, value in texts.items():
+            slots = {match[1] + match[2] for match in _MARK.finditer(key)}
+            fields = set()
+            for _, field, spec, conversion in Formatter().parse(value):
+                if spec or conversion:
+                    raise ConfigError(f"Unsupported translation field format in {value!r}.")
+                if field is not None:
+                    fields.add(field)
+            if fields != slots:
+                raise ConfigError(f"Translation placeholders do not match {key!r}.")
+        build_catalogue(texts, sentences=False)
+    except (ValueError, re.error) as exc:
+        raise ConfigError(f"Invalid translation template: {exc}") from exc
+    _extra_texts.update(texts)
+    _catalogue.cache_clear()
+    _back_translation.cache_clear()
+
+
 @cache
 def _catalogue(lang: str) -> Catalogue:
-    if lang == "en":
+    if check_language(lang) == "en":
         return build_catalogue({})
-    from ..gui import ui_zh
-    from ..reporting.report import _REPORT_ZH
+    from ._i18n_zh_data import _REPORT_ZH, DATE_PARTS, INNER, TEXTS
 
     return build_catalogue(
-        {**ui_zh.TEXTS, **_REPORT_ZH}, {**ui_zh.INNER}, ui_zh.DATE_PARTS, sentences=False
+        {**TEXTS, **_REPORT_ZH, **_extra_texts}, INNER, DATE_PARTS, sentences=False
     )
 
 

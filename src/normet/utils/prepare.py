@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from pandas.api import types as pdt
 
+from ..core.exceptions import ConfigError
 from .logging import get_logger
 
 log = get_logger(__name__)
@@ -256,10 +257,8 @@ def _fill_numeric_median(out: pd.DataFrame, col: str, ref_mask: np.ndarray) -> N
     ref_vals = pd.to_numeric(out.loc[ref_mask, col], errors="coerce").to_numpy(dtype=float)
     finite = ref_vals[np.isfinite(ref_vals)]
     if finite.size == 0:
-        all_vals = pd.to_numeric(out[col], errors="coerce").to_numpy(dtype=float)
-        finite = all_vals[np.isfinite(all_vals)]
-        if finite.size == 0:
-            return
+        log.warning("Column '%s' has no finite reference values for imputation.", col)
+        return
     median = float(np.median(finite))
     try:
         out[col] = out[col].fillna(median)
@@ -295,12 +294,11 @@ def impute_values(
     if strategy == "none" or out.empty:
         return out
 
-    has_train = "set" in out.columns and bool((out["set"] == "training").any())
-    ref_mask = (
-        (out["set"] == "training").to_numpy()
-        if (has_train and strategy in ("train_median", "time_interp"))
-        else np.ones(len(out), dtype=bool)
-    )
+    ref_mask = np.ones(len(out), dtype=bool)
+    if "set" in out.columns and strategy in ("train_median", "time_interp"):
+        ref_mask = out["set"].eq("training").fillna(False).to_numpy(dtype=bool)
+        if not ref_mask.any() and out.isna().any().any():
+            raise ConfigError(f"{strategy} needs training rows in the labelled input.")
     exclude_interp, circular_set = (
         {"value", "date_unix", "day_julian", "hour"},
         set(circular_cols or ()),
@@ -351,12 +349,10 @@ def impute_values(
         if col in {"date", "set"} or not out[col].isna().any():
             continue
         mode_s = out.loc[ref_mask, col].mode(dropna=True)
-        if mode_s.empty:
-            mode_s = out[col].mode(dropna=True)
         if not mode_s.empty:
             out[col] = out[col].fillna(mode_s.iloc[0])
         else:
-            log.warning("Column '%s' has only NA values; left unchanged.", col)
+            log.warning("Column '%s' has no observed reference values for imputation.", col)
     return out
 
 
