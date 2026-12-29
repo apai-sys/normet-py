@@ -380,6 +380,14 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "normalise_exogenous_iv",
         "partial_identification_bounds",
     ),
+    # PR-11-lite
+    ".io.era5_synoptic": (
+        "ERA5_SYNOPTIC_LEVELS_DEFAULT",
+        "fetch_era5_synoptic",
+        "parse_era5_synoptic_dataset",
+        "build_exogenous_synoptic_schema",
+    ),
+    ".io.profilers": ("read_blh_profiler", "align_profiler_to_station"),
 }
 
 _SUBPACKAGES: tuple[str, ...] = (

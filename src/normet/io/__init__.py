@@ -2,6 +2,12 @@
 
 from .eea import EEA_POLLUTANT_CODES, fetch_eea_data
 from .era5 import ERA5_AQ_VARIABLES_DEFAULT, fetch_era5_timeseries
+from .era5_synoptic import (
+    ERA5_SYNOPTIC_LEVELS_DEFAULT,
+    build_exogenous_synoptic_schema,
+    fetch_era5_synoptic,
+    parse_era5_synoptic_dataset,
+)
 from .gdas import ARL_GDAS1_BASE_URL, fetch_gdas1, gdas1_filenames
 from .openaq import fetch_openaq_measurements, openaq_locations, openaq_sensors
 from .openmeteo import (
@@ -10,6 +16,7 @@ from .openmeteo import (
     fetch_openmeteo_timeseries,
     fetch_openmeteo_vintage_forecasts,
 )
+from .profilers import align_profiler_to_station, read_blh_profiler
 from .tables import (
     TABLE_SUFFIXES,
     clock_to_utc,
@@ -72,4 +79,10 @@ __all__ = [
     "ARL_GDAS1_BASE_URL",
     "gdas1_filenames",
     "fetch_gdas1",
+    "ERA5_SYNOPTIC_LEVELS_DEFAULT",
+    "fetch_era5_synoptic",
+    "parse_era5_synoptic_dataset",
+    "build_exogenous_synoptic_schema",
+    "read_blh_profiler",
+    "align_profiler_to_station",
 ]

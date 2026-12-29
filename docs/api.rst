@@ -375,3 +375,89 @@ frame also reads its attached diagnostics. The audit reports
 the static trend magnitude and ``W_TAIL_MEAN_DIVERGENCE`` when the mean
 and P98 slopes have opposite signs. Seasonal trends compare like seasons.
 These warnings describe the estimates and do not test significance.
+
+.. # PR-11-lite
+
+ERA5 weather, measured BLH and vertical observations
+----------------------------------------------------
+
+Use :func:`~normet.io.era5_synoptic.parse_era5_synoptic_dataset` for local
+xarray datasets or NetCDF files. For online retrieval,
+:func:`~normet.io.era5_synoptic.fetch_era5_synoptic` takes
+``sites={"MAN": (53.48, -2.24)}`` or a table with ``site``, ``lat`` and
+``lon``. Pass inclusive UTC days as ``date_from`` and ``date_to``.
+It requests hourly ERA5 pressure levels and single levels from CDS for
+each station and month. Use a configured ``cdsapi`` client. Both paths
+need ``xarray``, and file access also requires ``netCDF4``.
+
+The default levels are 500 and 850 hPa. The reader divides geopotential
+by 9.80665 m/s² to obtain ``z500`` and ``z850`` in metres. Horizontal
+components ``u`` and ``v`` are in m/s. Vertical velocity ``w`` is in Pa/s,
+positive towards higher pressure. Clear-sky surface irradiance ``ssrdc``
+is the mean over the interval ending at the UTC timestamp. Hourly ERA5
+energy in J/m² is divided by 3600 s. For other interval totals set
+``accumulation_seconds`` explicitly. Convert running forecast totals to
+interval energies before use. Heights in metres and fluxes in W/m² pass
+through unchanged. Supply units on each data variable.
+
+For a single site, join the UTC station observations to the same valid
+times. The example assumes complete ``PM25`` and local ``blh`` records.
+
+.. code-block:: python
+
+   import normet as nm
+   import pandas as pd
+
+   weather = nm.parse_era5_synoptic_dataset(
+       "pressure.nc", "surface.nc", lat=53.48, lon=-2.24,
+   )
+   station = station.assign(date=pd.to_datetime(station.date, utc=True))
+   frame = station.merge(weather, on="date", how="left", validate="one_to_one")
+   schema = nm.build_exogenous_synoptic_schema(feedback_prone=("blh",))
+   audit = nm.audit_aerosol_feedback(frame, "PM25", schema=schema, embargo=24)
+   iv = nm.normalise_exogenous_iv(frame, "PM25", schema=schema, embargo=24)
+
+Use the same ``levels`` in the reader and schema builder. Check coverage
+before the audit, which requires finite weather. Assess the physical
+assumptions for each site. The 850 hPa surface can intersect terrain or
+the mixed layer, and synoptic winds can directly transport pollution.
+Neither a schema nor a strong first stage establishes the exclusion restriction.
+
+:func:`~normet.io.profilers.read_blh_profiler` accepts a DataFrame, CSV
+or Parquet export (optional ``pyarrow``). Use heights above ground. The
+example has a measured BLH and temperatures at fixed gates, one row per
+gate. Heights and BLH share the same input unit. A QA mask keeps true
+or 1 values. Map instrument-specific codes to a valid mask first.
+Naive times denote UTC. Local wall times must carry their UTC offsets.
+
+.. code-block:: python
+
+   profiles = nm.read_blh_profiler(
+       "lidar.csv", time_col="timestamp", blh_col="mixing_height",
+       height_unit="km", qa_col="valid", height_col="gate",
+       temperature_col="temperature", temperature_unit="C",
+   )
+   aligned = nm.align_profiler_to_station(profiles, frame)
+   calibration = nm.calibrate_met_errors(aligned, reference_col="blh_ref")
+   fusion = nm.fuse_latent_blh(aligned, proxy_cols=["temperature_K_100m"])
+   data = nm.AtmosphericDataset.from_normet_df(
+       aligned, species_units={"PM25": "ug_m3"}, met_cols=["blh"],
+       vertical_cols=["blh_ref", "temperature_K_100m"],
+   )
+
+For BLH alone omit the temperature and gate options. For temperature
+alone set ``blh_col=None``. Use a BLH-independent temperature proxy for
+fusion and reserve measured BLH for calibration. Align by exact UTC
+time by default. A tolerance such as ``"15min"`` assigns each sounding
+to at most one station row, at or after the sounding. Unmatched rows
+remain missing. For multiple stations include ``site`` in both inputs,
+calibrate separately per site and use ``from_panel_df`` for the full grid.
+
+For preprocessed TEMPO, GEMS or Sentinel-4 products, apply the product
+QA, cloud screening and spatial collocation upstream. Add the matched
+column or AOD fields to ``vertical_cols``. Each becomes a (time, site)
+array in ``AtmosphericDataset.vertical_or_column``, with NaN for missing
+overpasses. Retain units and retrieval metadata alongside the data.
+For a profile cube use the constructor with a (time, site, level) array
+and record the ordered level heights separately. This adapter has no
+satellite Level 2 parser.
