@@ -207,6 +207,15 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "spatial_summary",
     ),
     ".core.exceptions": ("CalibrationWarning",),
+    ".core.specs": (
+        "CausalMetSchema",
+        "ReferenceClimateSpec",
+        "EngineSpec",
+        "TreeEngineSpec",
+        "DMLEngineSpec",
+        "ICNEngineSpec",
+        "WorldModelEngineSpec",
+    ),
     ".eval.benchmarks": (
         "SyntheticBenchmark",
         "benchmark_interaction_diagnostics",

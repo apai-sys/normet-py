@@ -8,6 +8,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- **Normalisation specifications.** `do_all` accepts independent column roles,
+  reference climate and engine settings. `SingleConfig.to_specs()` preserves
+  predictor order and marks inferred roles. Conflicting options and unsupported
+  climate modes raise `ConfigError` before a run.
 - **Unified Chronos run specification (`ChronosRunSpec`).** Python (`do_all`,
   `do_all_multisite`, `decompose`), CLI (`normet deweather`, `normet do-all`),
   Qt GUI, and MCP (`start_deweather`) now resolve Chronos/ICN settings through

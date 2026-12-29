@@ -88,3 +88,64 @@ to each window. A window with fewer than 20 rows or fewer than
 ``min_pool_rows`` raises ``ConfigError``. For a pre-intervention SCM fit,
 select a regression backend with ``fit_period="pre_cutoff"``. Combining
 DML or cross-fitting with a world-model backend raises ``ConfigError``.
+
+Normalisation specifications
+----------------------------
+
+The classes in :mod:`normet.core.specs` are also available as attributes
+of ``normet``. Pass any of the following keyword arguments to ``do_all``.
+
+* ``schema`` takes a :class:`~normet.core.specs.CausalMetSchema`. Supply
+  predictor columns only. The four meteorological roles and transport
+  footprints are resampled together by default. Calendar columns, tracers,
+  chemical species and unclassified controls stay fixed. To hold some
+  weather fixed, set ``variables_resample`` on the schema.
+* ``climate_spec`` takes a :class:`~normet.core.specs.ReferenceClimateSpec`.
+  The pipeline supports ``record`` and ``static_climatology``. A fixed pool
+  uses ``static_pool="resample_df"`` with a separate ``resample_df`` argument,
+  a name bound to a single frame in ``resample_pools``, or an inclusive
+  ``static_window`` within the record. Use ISO dates or timestamps for
+  both endpoints. Offset-aware bounds on a naive record are converted
+  to UTC. Window selection is unavailable with cross-fitting or DML.
+  For independent per-variable draws, ``pool_names`` binds the separate
+  streams in ``resample_pools``. The shifting, dual and scenario modes
+  can be saved and validated. Requesting their execution raises ``ConfigError``.
+* ``engine_spec`` takes a :class:`~normet.core.specs.TreeEngineSpec`,
+  :class:`~normet.core.specs.DMLEngineSpec`, :class:`~normet.core.specs.ICNEngineSpec`
+  or :class:`~normet.core.specs.WorldModelEngineSpec`. Use
+  ``TreeEngineSpec(cross_fit=True)`` for blocked folds without partialling.
+  ``ICNEngineSpec()`` selects ICN. A legacy Chronos configuration retains
+  its original mode when converted.
+
+.. code-block:: python
+
+   import normet as nm
+
+   roles = nm.CausalMetSchema(
+       local_dispersion=("ws", "wd"),
+       feedback_prone=("blh", "t2m"),
+       dual_mediation=("ws", "t2m"),
+       calendar=("hour", "weekday"),
+   )
+   reference = nm.ReferenceClimateSpec(stratify_by="hour")
+   engine = nm.TreeEngineSpec(backend="lightgbm", method="mc", n_samples=100)
+   out, model, prepared = nm.do_all(
+       df, "NO2", schema=roles, climate_spec=reference,
+       engine_spec=engine, split_method="ts", embargo=24,
+   )
+
+Each object provides ``to_dict()``, ``from_dict()``, ``to_json()`` and
+``from_json()``. :class:`~normet.core.specs.EngineSpec` uses the serialized
+``kind`` to reconstruct the variant. Use JSON data for ``model_config`` in
+a portable spec. Supply live estimators and pipelines separately at run time.
+For tree models, ``n_samples`` sets the Monte Carlo budget. The quadrature
+options ``n_strata`` and ``n_anchors`` apply only to ``auto``, ``fast``
+and ``quantized``. World-model exact quantiles depend on the fitted
+coordinate order and the number of species.
+
+``SingleConfig.to_specs()`` returns ``(schema, climate_spec, engine_spec)``.
+Pass the original ``config`` alongside the triple to retain the target,
+data bindings, split, preprocessing, sampling and runtime options. An explicit
+keyword or a populated config field that disagrees with a specification
+raises ``ConfigError``. Keeping the original call without specifications
+preserves the legacy override rules.

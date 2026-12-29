@@ -47,6 +47,7 @@ MCP server for AI assistants and a desktop app build on the same API.
 | `nm.placebo_in_space` / `nm.placebo_in_time` / `nm.rmspe_ratio_test` | Placebo significance tests (with pre-MSPE screening & strict pre-cutoff slicing) and Abadie's RMSPE-ratio test |
 | `nm.uncertainty_bands` | Rescaled subsampling / cloned replacement / moving-block bootstrap and jackknife bands that add the treated unit's out-of-sample shock to the donor refits' spread (Cattaneo, Feng & Titiunik 2021), plus an ATT interval |
 | `nm.do_all` | End-to-end pipeline in one call; on the command line, `normet train` and `normet normalise` run its two steps on their own, so one saved model can be normalised again with other resampled variables or another dataset (`--resample-data`) |
+| `nm.CausalMetSchema` / `nm.ReferenceClimateSpec` / `nm.EngineSpec` | Declare predictor roles, reference weather and engine settings for `do_all`, or convert an existing `SingleConfig` with `to_specs()` |
 | `nm.do_all_unc` | End-to-end pipeline with model-ensemble uncertainty bands |
 | `nm.do_all_multisite` | Parallel per-site pipelines |
 | `nm.pdp` / `nm.pdp_grid` | Partial-dependence values (`nm.pdp`, including Chronos quantile envelopes) and their plot grid (`nm.pdp_grid`) |

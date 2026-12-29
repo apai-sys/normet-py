@@ -31,6 +31,38 @@ out.head()
 
 `out` is a DataFrame indexed by date with columns `observed` and `normalised`.
 
+## Reusing a normalisation design
+
+Keep the column roles, weather distribution and engine settings separate
+when comparing designs. For example, this migration preserves the predictor
+order and the original resampling subset.
+
+```python
+cfg = nm.SingleConfig(
+    target="PM2.5", covariates=feats, variables_resample=met_vars,
+    backend="lightgbm", split_method="ts", embargo=24,
+    method="mc", stratify_by="hour", n_samples=100,
+)
+roles, climate, engine = cfg.to_specs()
+assert roles.inferred
+restored = nm.EngineSpec.from_json(engine.to_json())
+out, model, df_prep = nm.do_all(
+    df, config=cfg, schema=roles, climate_spec=climate, engine_spec=restored,
+)
+```
+
+Review inferred roles before interpreting the result. Names alone cannot
+establish that weather is exogenous. For example, wind speed can affect both
+local dispersion and emissions. A column assigned both roles enters the
+model once. `CausalMetSchema.infer_from_columns(feats)` keeps unfamiliar
+predictors fixed by default. Conversion from a legacy config retains its
+original choice of resampled columns.
+
+For a fixed historical reference, use
+`nm.ReferenceClimateSpec(mode="static_climatology", static_pool="resample_df")`
+and pass the historical weather frame as `resample_df`. Keep the data with the
+analysis inputs. The saved specification contains only the pool name.
+
 ## How the weather is averaged
 
 The normalised value of a row is its prediction averaged over every row of the

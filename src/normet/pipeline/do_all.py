@@ -26,6 +26,7 @@ from ..analysis.normalise import (
 )
 from ..core.engine import check_options, engine_operation, resolve_engine
 from ..core.exceptions import ConfigError, DataError
+from ..core.specs import CausalMetSchema, EngineSpec, ReferenceClimateSpec
 from ..core.time_align import _ensure_datetime_frame
 from ..foundation.estimator import (
     CHRONOS_BACKEND,
@@ -46,6 +47,7 @@ from ..utils.prepare import (
     prepare_data,
     split_into_sets,
 )
+from . import _spec_bridge
 
 if TYPE_CHECKING:
     from ..foundation import ChronosRunner, ChronosRunSpec
@@ -112,6 +114,18 @@ class SingleConfig:
     n_strata: int = 160
     n_anchors: int = 24
 
+    def to_specs(self) -> tuple[CausalMetSchema, ReferenceClimateSpec, EngineSpec]:
+        """Return inferred column roles, reference climate and engine options.
+
+        Keep this config when running the specifications to retain the target,
+        runtime data, split, preprocessing and execution settings. Conversion
+        never mutates the config or fits a model.
+        """
+        resolved = _resolve_do_all_config(self)
+        if engine_for(resolved.backend).name == "world_model":
+            _validate_world_options(_world_options(resolved))
+        return _spec_bridge.to_specs(self)
+
     @property
     def target_cols(self) -> list[str]:
         return [self.target] if isinstance(self.target, str) else [str(t) for t in self.target]
@@ -140,7 +154,7 @@ def _resolve_unc_config(config: UncConfig | None = None, **kwargs: Any) -> UncCo
     return resolve_config(UncConfig, config, **kwargs)
 
 
-def _validate_engine_options(cfg: SingleConfig) -> None:
+def _validate_engine_options(cfg: SingleConfig, explicit: Mapping[str, Any] | None = None) -> None:
     if cfg.normalise_method not in ("standard", "dml"):
         raise ConfigError(
             f"`normalise_method` must be 'standard' or 'dml', got {cfg.normalise_method!r}."
@@ -175,7 +189,10 @@ def _validate_engine_options(cfg: SingleConfig) -> None:
         blocked.extend(("dml_cutoff_days", "dml_n_harmonics"))
     if engine.name == "tree" and (cfg.cross_fit or cfg.normalise_method == "dml"):
         blocked.extend(("smearing_factor", "aggregate"))
-    if refused := non_default_options(cfg, blocked):
+    refused = non_default_options(cfg, blocked)
+    if explicit is not None:
+        refused.extend(k for k in blocked if explicit.get(k) is not None and k not in refused)
+    if refused:
         raise ConfigError(
             f"{engine.name} does not support {', '.join(refused)} for this configuration."
         )
@@ -349,12 +366,30 @@ def _deweather_chronos(
 
 
 def _do_all_zero_shot(
-    df: pd.DataFrame, cfg: SingleConfig
+    df: pd.DataFrame, cfg: SingleConfig, *, strict: bool = False
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     """Chronos branch of :func:`do_all`."""
     engine = engine_for(cfg.backend)
 
-    spec, runtime = _resolve_chronos(cfg)
+    try:
+        spec, runtime = _resolve_chronos(cfg)
+    except (TypeError, ValueError) as exc:
+        if not strict:
+            raise
+        raise ConfigError(f"Invalid Chronos configuration: {exc}") from exc
+    if strict:
+        from ..foundation.estimator import ChronosEstimator
+
+        check_options("Chronos model_config", spec.estimator_kwargs, ChronosEstimator)
+        if "met_covariates" in spec.estimator_kwargs:
+            raise ConfigError("Choose ICN meteorology through schema or variables_resample.")
+        pipeline = runtime["pipeline"]
+        if (
+            pipeline is not None
+            and spec.quantiles
+            and not hasattr(pipeline, "forecast_quantiles_batch")
+        ):
+            raise ConfigError("ICN quantiles require a pipeline with forecast_quantiles_batch.")
     df_prep, indexed = _prepare_chronos(df, cfg, spec)  # before the model: bad data fails fast
     runner = engine_operation(engine, "open_runner")(spec, runtime)
     runner.estimator._check_index(indexed.index)
@@ -653,7 +688,13 @@ def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -
 def _resolve_do_all_config(config: SingleConfig | None = None, **kwargs: Any) -> SingleConfig:
     """The options of one :func:`do_all` run, checked against each other."""
     check_options("do_all", kwargs, SingleConfig)
-    _cfg = _resolve_single_config(config, **kwargs)
+    return _check_do_all_config(_resolve_single_config(config, **kwargs))
+
+
+def _check_do_all_config(
+    _cfg: SingleConfig, explicit: Mapping[str, Any] | None = None
+) -> SingleConfig:
+    """Validate a fresh copy, retaining explicit arguments even at their default values."""
     if _cfg.target is None:
         raise ValueError("`target` must be provided either directly or via config.")
     if len(_cfg.target_cols) > 1 and engine_for(_cfg.backend).name != "world_model":
@@ -662,7 +703,7 @@ def _resolve_do_all_config(config: SingleConfig | None = None, **kwargs: Any) ->
             f"one joint model over them; backend={_cfg.backend!r} trains on one column."
         )
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
-    _validate_engine_options(_cfg)
+    _validate_engine_options(_cfg, explicit)
     if _cfg.normalise_method == "dml" and _cfg.cross_fit:
         raise ConfigError(
             "`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False."
@@ -720,6 +761,9 @@ def do_all(
     method: str | None = None,
     n_strata: int | None = None,
     n_anchors: int | None = None,
+    schema: CausalMetSchema | None = None,
+    climate_spec: ReferenceClimateSpec | None = None,
+    engine_spec: EngineSpec | None = None,
     **kwargs: Any,
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     """Run the standard single-call pipeline: prepare -> train -> normalise.
@@ -730,12 +774,26 @@ def do_all(
     sudden change only as far as its time features let it, and under ``cross_fit`` it never
     saw the held-out block at all, so ``normalised`` understates the change.
     ``paired=False`` leaves the column out.
+
+    The optional schema, climate_spec and engine_spec declare predictor roles,
+    reference weather and engine settings independently. Supplied legacy
+    settings must agree. Unsupported combinations raise ConfigError before
+    inference.
     """
     if target is None and config is None:
         raise ValueError("`target` must be provided either directly or via config.")
     loc = locals()
     overrides = {f.name: loc[f.name] for f in fields(SingleConfig) if f.name in loc}
-    _cfg = _resolve_do_all_config(config=config or SingleConfig(), **overrides, **kwargs)
+    using_specs = schema is not None or climate_spec is not None or engine_spec is not None
+    if not using_specs:
+        _cfg = _resolve_do_all_config(config=config or SingleConfig(), **overrides, **kwargs)
+    else:
+        check_options("do_all", kwargs, SingleConfig)
+        base = _resolve_single_config(config or SingleConfig(), **overrides, **kwargs)
+        merged = _spec_bridge.apply_specs(
+            df, base, config, overrides, schema, climate_spec, engine_spec
+        )
+        _cfg = _check_do_all_config(merged, overrides)
 
     log.info(
         "Starting do_all | backend=%s | target=%s | n_samples=%d",
@@ -745,6 +803,8 @@ def do_all(
     )
     engine = engine_for(_cfg.backend)
     if engine.name == "icn":
+        if using_specs:
+            return _do_all_zero_shot(df, _cfg, strict=True)
         return _do_all_zero_shot(df, _cfg)
     if _cfg.covariates is None:
         raise ValueError("covariates must be provided")
