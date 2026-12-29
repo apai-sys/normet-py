@@ -311,10 +311,66 @@ def test_hourly_exceedances_count_days_per_path() -> None:
     out = nm.normalise_distributional_tails(values, dates=hours, pollutant="PM25")
     assert out.df.loc[2022, "n_days"] == 2
     assert out.df.loc[2022, "expected_exceedance_days"] == 0.5
-    with pytest.raises(DataError, match="complete"):
-        nm.normalise_distributional_tails(values[:, :-1], dates=hours[:-1], threshold=15)
+    assert out.metadata["n_days_dropped_incomplete"] == 0
+
+    # Default 75% capture (min_hours_per_day=18) retains a 23-hour day and drops a 12-hour day.
+    near_full = nm.normalise_distributional_tails(values[:, :-1], dates=hours[:-1], threshold=15)
+    assert near_full.df.loc[2022, "n_days"] == 2
+    assert near_full.metadata["n_days_dropped_incomplete"] == 0
+
+    half_second = nm.normalise_distributional_tails(values[:, :36], dates=hours[:36], threshold=15)
+    assert half_second.df.loc[2022, "n_days"] == 1
+    assert half_second.metadata["n_days_dropped_incomplete"] == 1
+
+    # Strict 24-hour completeness drops the 23-hour day, and fails if no valid days remain.
+    strict = nm.normalise_distributional_tails(
+        values[:, :-1], dates=hours[:-1], threshold=15, min_hours_per_day=24
+    )
+    assert strict.df.loc[2022, "n_days"] == 1
+    assert strict.metadata["n_days_dropped_incomplete"] == 1
+    with pytest.raises(DataError, match="min_hours_per_day"):
+        nm.normalise_distributional_tails(
+            values[:, :23], dates=hours[:23], threshold=15, min_hours_per_day=24
+        )
+    half_hour = pd.date_range("2022-01-01", periods=48, freq="30min")
+    with pytest.raises(DataError, match="whole-hour"):
+        nm.normalise_distributional_tails(values, dates=half_hour, threshold=15)
+    with pytest.raises(ConfigError, match="min_hours_per_day"):
+        nm.normalise_distributional_tails(values, dates=hours, threshold=15, min_hours_per_day=25)
     with pytest.raises(ConfigError, match="8-hour"):
         nm.normalise_distributional_tails(values, dates=hours, pollutant="O3")
+
+
+def test_real_my1_hourly_with_missing_hours_runs_out_of_the_box() -> None:
+    my1 = nm.datasets.load_my1()
+    idx = pd.DatetimeIndex(my1["date"])
+    obs = my1["NO2"].to_numpy(dtype=float)
+    draws = np.stack([obs * 0.9, obs, obs * 1.1], axis=0)
+    cf = CounterfactualResult(
+        pd.DataFrame({"normalised": draws.mean(axis=0)}, index=idx),
+        species=("NO2",),
+        draws=draws,
+    )
+    for method in ("mixture_quantile", "wasserstein_barycenter"):
+        res = nm.normalise_distributional_tails(cf, tail_method=method, threshold="WHO2021")
+        assert res.threshold == 25.0
+        assert res.metadata["n_days_retained"] == 242
+        assert res.metadata["n_days_dropped_incomplete"] == 2
+        row = res.df.loc[2020]
+        assert row["n_days"] == 242
+        assert np.isfinite(row["p98"]) and row["p98"] >= row["p50"] > 0
+        assert 0.0 <= row["exceedance_probability"] <= 1.0
+
+
+def test_dst_spring_and_autumn_hourly_days_are_handled_cleanly() -> None:
+    spring = pd.date_range("2024-03-30", periods=71, freq="h", tz="Europe/London")
+    autumn = pd.date_range("2024-10-26", periods=73, freq="h", tz="Europe/London")
+    for hours in (spring, autumn):
+        draws = np.full((2, len(hours)), 20.0)
+        res = nm.normalise_distributional_tails(draws, dates=hours, pollutant="NO2")
+        assert res.metadata["n_days_retained"] == 3
+        assert res.metadata["n_days_dropped_incomplete"] == 0
+        assert res.df.loc[2024, "mean"] == pytest.approx(20.0)
 
 
 @pytest.mark.parametrize(

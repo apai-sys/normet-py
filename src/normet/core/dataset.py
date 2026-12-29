@@ -33,6 +33,13 @@ _META = ("lat", "lon", "elevation_m", "site_type")
 _GRID = ("time", "site")
 
 
+def _resolve_time_col(date_col: str | None, time_col: str | None) -> str:
+    if date_col is not None and time_col is not None and date_col != time_col:
+        raise ConfigError("Specify only one of date_col and time_col.")
+    resolved = date_col if date_col is not None else time_col
+    return "date" if resolved is None else resolved
+
+
 def _utc(values: Any) -> pd.DatetimeIndex:
     """Parse offsets before comparing instants, including repeated local DST hours."""
     try:
@@ -190,7 +197,8 @@ class AtmosphericDataset:
         site: str | None = None,
         site_meta: pd.DataFrame | None = None,
         schema: CausalMetSchema | None = None,
-        time_col: str = "date",
+        date_col: str | None = None,
+        time_col: str | None = None,
         footprint_cols: Sequence[str] = (),
         vertical_cols: Sequence[str] = (),
     ) -> AtmosphericDataset:
@@ -199,7 +207,10 @@ class AtmosphericDataset:
         The keys of ``species_units`` select the species columns. If ``site``
         is omitted, the label comes from a constant ``site`` column or
         defaults to ``"site"``. Supply static site metadata separately.
+        Pass ``date_col`` (or legacy alias ``time_col``) to select a custom
+        timestamp column; defaults to ``"date"``.
         """
+        resolved_date_col = _resolve_time_col(date_col, time_col)
         if site is not None:
             _names("site", (site,))
         if "site" in df:
@@ -218,7 +229,7 @@ class AtmosphericDataset:
             met_cols=met_cols,
             site_meta=site_meta,
             schema=schema,
-            time_col=time_col,
+            date_col=resolved_date_col,
             footprint_cols=footprint_cols,
             vertical_cols=vertical_cols,
         )
@@ -233,7 +244,8 @@ class AtmosphericDataset:
         site_col: str = "site",
         site_meta: pd.DataFrame | None = None,
         schema: CausalMetSchema | None = None,
-        time_col: str = "date",
+        date_col: str | None = None,
+        time_col: str | None = None,
         footprint_cols: Sequence[str] = (),
         vertical_cols: Sequence[str] = (),
     ) -> AtmosphericDataset:
@@ -241,25 +253,27 @@ class AtmosphericDataset:
 
         ISO dates or datetimes must increase strictly within each station.
         Naive dates denote UTC. Missing site-time pairs remain NaN, with
-        no interpolation.
+        no interpolation. Pass ``date_col`` (or alias ``time_col``) to select
+        the timestamp column; defaults to ``"date"``.
         Each footprint column names one region. Vertical columns here are
         scalar per site and time. Use the array constructor for profiles.
         """
+        resolved_date_col = _resolve_time_col(date_col, time_col)
         if df.empty or not df.columns.is_unique:
             raise DataError("Expected a non-empty frame with unique columns.")
         units = _units(species_units)
         met = _names("met_cols", met_cols)
         regions = _names("footprint_cols", footprint_cols)
         vertical = _names("vertical_cols", vertical_cols)
-        _names("frame columns", (time_col, site_col, *units, *met, *regions, *vertical))
+        _names("frame columns", (resolved_date_col, site_col, *units, *met, *regions, *vertical))
         if site_col not in df:
             raise DataError(f"Missing site column {site_col!r}.")
-        if time_col in df:
-            dates = _utc(df[time_col])
-        elif time_col == "date" and isinstance(df.index, pd.DatetimeIndex):
+        if resolved_date_col in df:
+            dates = _utc(df[resolved_date_col])
+        elif resolved_date_col == "date" and isinstance(df.index, pd.DatetimeIndex):
             dates = _utc(df.index)
         else:
-            raise DataError(f"Expected a {time_col!r} column or DatetimeIndex.")
+            raise DataError(f"Expected a {resolved_date_col!r} column or DatetimeIndex.")
 
         col, labels = pd.factorize(df[site_col], sort=False)
         if (col < 0).any():

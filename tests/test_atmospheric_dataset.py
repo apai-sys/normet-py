@@ -400,3 +400,44 @@ def test_xarray_single_site_without_optional_fields():
     encoded.time.attrs["timezone"] = "Europe/London"
     with pytest.raises(DataError, match="UTC"):
         AtmosphericDataset.from_xarray(encoded)
+
+
+def test_date_col_alias_conflict_and_real_scm_panel():
+    scm = nm.datasets.load_scm()
+    ds = AtmosphericDataset.from_panel_df(
+        scm,
+        date_col="date",
+        site_col="code",
+        species_units={"NO2_obs": "ug_m3", "NO2_dw": "ug_m3"},
+    )
+    assert len(ds.sites) == scm["code"].nunique()
+    assert ds.species["NO2_obs"].shape == (len(ds.times), len(ds.sites))
+    # Legacy time_col alias gives an identical dataset.
+    ds_alias = AtmosphericDataset.from_panel_df(
+        scm,
+        time_col="date",
+        site_col="code",
+        species_units={"NO2_obs": "ug_m3", "NO2_dw": "ug_m3"},
+    )
+    pd.testing.assert_frame_equal(
+        ds.to_site_frame(ds.sites[0]), ds_alias.to_site_frame(ds.sites[0])
+    )
+    # Single-site from_normet_df also accepts date_col.
+    my1 = nm.datasets.load_my1().head(12).rename(columns={"date": "timestamp"})
+    ds_single = AtmosphericDataset.from_normet_df(
+        my1, date_col="timestamp", site="MY1", species_units=NO2, met_cols=["ws"]
+    )
+    assert ds_single.species["NO2"].shape == (12, 1)
+    # Conflicting date_col and time_col fail explicitly instead of silently ignoring one.
+    with pytest.raises(ConfigError, match="date_col"):
+        AtmosphericDataset.from_panel_df(
+            scm,
+            date_col="date",
+            time_col="other",
+            site_col="code",
+            species_units={"NO2_obs": "ug_m3"},
+        )
+    with pytest.raises(ConfigError, match="date_col"):
+        AtmosphericDataset.from_normet_df(
+            my1, date_col="timestamp", time_col="date", species_units=NO2
+        )

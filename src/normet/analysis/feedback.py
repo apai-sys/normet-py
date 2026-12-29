@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from ..core.engine import (
     CounterfactualResult,
@@ -36,13 +37,20 @@ __all__ = [
 
 _Mode = Literal["2sls", "control_function"]
 _Risk = Literal["low", "moderate", "high", "weak_iv"]
+_ExclusionStatus = Literal["passed", "rejected", "untestable_just_identified", "unavailable"]
 _RADIATION = {"ssrd", "ssr", "srad", "solar", "shortwave_radiation", "radiation"}
 _HEIGHT = {"blh", "pblh", "boundary_layer_height", "mixdepth"}
 
 
 @dataclass(frozen=True)
 class AerosolFeedbackAudit:
-    """OOF weather, residuals and HAC association tests. Strength is conservative across responses."""
+    """OOF weather, residuals, control-function endogeneity and Hansen J overid tests.
+
+    Strength is conservative across responses. The control-function test checks
+    the residual coefficient conditional on observed weather and clock geometry,
+    so ordinary dispersion (M -> Y) without feedback (Y -> M) or exclusion
+    violation does not trigger false positives.
+    """
 
     severity: _Risk
     collider_severity: Literal["low", "moderate", "high"]
@@ -54,6 +62,9 @@ class AerosolFeedbackAudit:
     residuals: pd.DataFrame
     folds: pd.DataFrame
     tests: pd.DataFrame
+    exclusion_status: _ExclusionStatus = "untestable_just_identified"
+    overid_stat: float | None = None
+    overid_p_value: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return portable evidence without the time series."""
@@ -63,6 +74,9 @@ class AerosolFeedbackAudit:
             "first_stage_f": self.first_stage_f,
             "first_stage_r2_oof": self.first_stage_r2_oof,
             "weak_iv_warning": self.weak_iv_warning,
+            "exclusion_status": self.exclusion_status,
+            "overid_stat": self.overid_stat,
+            "overid_p_value": self.overid_p_value,
             "schema": self.schema.to_dict(),
             "tests": self.tests.to_dict("records"),
         }
@@ -78,6 +92,9 @@ class ExogenousIVResult:
     point_identified: bool
     feedback_share: float | None
     reason: str | None
+    exclusion_status: _ExclusionStatus = "untestable_just_identified"
+    overid_stat: float | None = None
+    overid_p_value: float | None = None
 
     @property
     def weak_iv_warning(self) -> bool:
@@ -95,6 +112,9 @@ class ExogenousIVResult:
             "point_identified": self.point_identified,
             "feedback_share": self.feedback_share,
             "reason": self.reason,
+            "exclusion_status": self.exclusion_status,
+            "overid_stat": self.overid_stat,
+            "overid_p_value": self.overid_p_value,
         }
 
 
@@ -201,9 +221,28 @@ def _project(
     return pred, max(0.0, 1 - ratio) * dof / (q * max(ratio, np.finfo(float).eps))
 
 
-def _association(y: np.ndarray, m: np.ndarray, v: np.ndarray, mask: np.ndarray) -> dict[str, Any]:
-    """Newey-West slope test, leaving zero scores in excluded clock windows."""
-    ok = mask & np.isfinite(v) & np.isfinite(y)
+def _control_function_test(
+    y: np.ndarray,
+    g: np.ndarray,
+    m: np.ndarray,
+    v: np.ndarray,
+    fold_ids: np.ndarray,
+    mask: np.ndarray,
+    col_idx: int,
+) -> dict[str, Any]:
+    """Durbin-Wu-Hausman control-function HAC test of Y ~ g_fold + M + delta * v_j.
+
+    Testing delta = 0 conditional on observed weather M separates endogeneity or
+    exclusion violation (delta != 0) from ordinary meteorological dispersion
+    (M -> Y, where delta = 0 even when M strongly drives Y).
+    """
+    ok = (
+        mask
+        & (fold_ids >= 0)
+        & np.isfinite(y)
+        & np.isfinite(m).all(axis=1)
+        & np.isfinite(v).all(axis=1)
+    )
     n = int(ok.sum())
     result: dict[str, Any] = {
         "n": n,
@@ -214,23 +253,109 @@ def _association(y: np.ndarray, m: np.ndarray, v: np.ndarray, mask: np.ndarray) 
     }
     if n < 8:
         return {**result, "reason": "Fewer than eight paired observations."}
-    x = y[ok] - y[ok].mean()
-    ss = float(x @ x)
-    if ss == 0:
+    y_ok = y[ok]
+    if float(np.linalg.norm(y_ok - y_ok.mean())) == 0.0:
         return {**result, "reason": "Constant concentration."}
-    centered = v[ok] - v[ok].mean()
-    # A perfect projection can leave machine-scale, correlated roundoff.
-    # There is then no residual variation on which to estimate a HAC t.
-    if np.linalg.norm(centered) <= 1e-12 * np.linalg.norm(m[ok]):
+    m_col = m[ok, col_idx]
+    v_col = v[ok, col_idx]
+    centered_v = v_col - v_col.mean()
+    # A perfect first-stage projection leaves only machine-scale roundoff.
+    if np.linalg.norm(centered_v) <= 1e-12 * np.linalg.norm(m_col):
         return {**result, "slope": 0.0, "status": "no residual variation"}
-    slope = float(x @ centered / ss)
+    folds_present = np.unique(fold_ids[ok])
+    g_ok = g[ok]
+    if n > len(folds_present) * g.shape[1] + m.shape[1] + 4:
+        controls = np.hstack([g_ok * (fold_ids[ok] == f)[:, None] for f in folds_present])
+    else:
+        controls = g_ok
+    x_other = np.column_stack([controls, m[ok]])
+    b_v, _, rank_other, _ = np.linalg.lstsq(x_other, v_col, rcond=1e-10)
+    v_tilde = v_col - x_other @ b_v
+    denom = float(v_tilde @ v_tilde)
+    if np.sqrt(denom) <= 1e-8 * float(np.linalg.norm(centered_v)):
+        return {
+            **result,
+            "status": "unidentified_weak_iv",
+            "reason": "No excluded instrument variation to test endogeneity.",
+        }
+    b_y, _, _, _ = np.linalg.lstsq(x_other, y_ok, rcond=1e-10)
+    y_tilde = y_ok - x_other @ b_y
+    delta = float(v_tilde @ y_tilde / denom)
+    resid = y_tilde - delta * v_tilde
     scores = np.zeros(len(y))
-    scores[ok] = x * (centered - slope * x)
+    scores[ok] = v_tilde * resid
     meat, _ = _bartlett_meat(scores, None, "newey_west")
-    se = np.sqrt(meat * n / (n - 2)) / ss
-    if se <= 0 or not np.isfinite(slope / se):
+    dof = max(1, n - int(rank_other) - 1)
+    se = np.sqrt(meat * n / dof) / denom
+    if se <= 0 or not np.isfinite(delta / se):
         return {**result, "reason": "Degenerate HAC standard error."}
-    return {**result, "slope": slope, "hac_t": float(slope / se), "status": "completed"}
+    return {
+        "n": n,
+        "slope": delta,
+        "hac_t": float(delta / se),
+        "status": "completed",
+        "reason": None,
+    }
+
+
+def _hansen_j_overid(
+    y: np.ndarray,
+    g: np.ndarray,
+    m: np.ndarray,
+    z: np.ndarray,
+    mask: np.ndarray,
+    *,
+    alpha: float = 0.01,
+) -> tuple[_ExclusionStatus, float | None, float | None]:
+    """HAC-robust Hansen J overidentification test of instrument exclusion."""
+    ok = mask & np.isfinite(y) & np.isfinite(m).all(axis=1) & np.isfinite(z).all(axis=1)
+    n = int(ok.sum())
+    if n <= z.shape[1] + g.shape[1] + m.shape[1] + 2:
+        return "unavailable", None, None
+    go = g[ok]
+    mo = m[ok] - go @ np.linalg.lstsq(go, m[ok], rcond=1e-10)[0]
+    zo = z[ok] - go @ np.linalg.lstsq(go, z[ok], rcond=1e-10)[0]
+    yo = y[ok] - go @ np.linalg.lstsq(go, y[ok], rcond=1e-10)[0]
+    uz, sz, _ = np.linalg.svd(zo, full_matrices=False)
+    rank_z = int(np.sum(sz > 1e-10 * sz[0])) if sz.size and sz[0] > 0 else 0
+    df_overid = rank_z - m.shape[1]
+    if df_overid <= 0:
+        return "untestable_just_identified", None, None
+    dof = n - g.shape[1] - m.shape[1]
+    if dof <= 10:
+        return "unavailable", None, None
+    z_orth = uz[:, :rank_z]
+    m_hat = z_orth @ (z_orth.T @ mo)
+    beta_iv, _, rank_m, _ = np.linalg.lstsq(m_hat, yo, rcond=1e-10)
+    if rank_m < m.shape[1] or not np.isfinite(beta_iv).all():
+        return "unavailable", None, None
+    u_hat = yo - mo @ beta_iv
+    q_m, _ = np.linalg.qr(z_orth.T @ mo, mode="complete")
+    q_perp = q_m[:, m.shape[1] :]
+    moments_full = np.zeros((len(y), df_overid), dtype=float)
+    moments_full[ok] = (z_orth @ q_perp) * u_hat[:, None]
+    max_lag = int(np.floor(4.0 * (n / 100.0) ** (2.0 / 9.0)))
+    cov = moments_full.T @ moments_full
+    for lag in range(1, max_lag + 1):
+        weight = 1.0 - lag / (max_lag + 1.0)
+        gamma = moments_full[lag:].T @ moments_full[:-lag]
+        cov = cov + weight * (gamma + gamma.T)
+    # Finite-sample degrees-of-freedom scaling for HAC covariance.
+    cov = cov * (n / dof)
+    m_sum = moments_full.sum(axis=0)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    if eigvals.size == 0 or eigvals[-1] <= 1e-15:
+        return "unavailable", None, None
+    pos = eigvals > 1e-10 * eigvals[-1]
+    if not pos.any():
+        return "unavailable", None, None
+    proj_sum = eigvecs[:, pos].T @ m_sum
+    j_stat = float(np.sum((proj_sum**2) / eigvals[pos]))
+    if not np.isfinite(j_stat):
+        return "unavailable", None, None
+    p_value = float(stats.chi2.sf(max(0.0, j_stat), df=int(pos.sum())))
+    status: _ExclusionStatus = "rejected" if p_value < alpha else "passed"
+    return status, j_stat, p_value
 
 
 def audit_aerosol_feedback(
@@ -241,12 +366,16 @@ def audit_aerosol_feedback(
     n_splits: int = 5,
     embargo: int = 0,
 ) -> AerosolFeedbackAudit:
-    """Screen residual weather for concentration dependence on forward holdouts.
+    """Screen feedback-prone weather for endogeneity on forward holdouts.
 
-    Only named synoptic instruments and clock harmonics enter the projection.
-    The gap counts timestamps. Positive clear-sky radiation defines daytime
-    when available, otherwise supply timestamps in local time (06:00–18:00).
-    HAC associations screen for risk and cannot establish causal direction.
+    Only named synoptic instruments and clock harmonics enter the first-stage
+    projection. The gap counts timestamps. Positive clear-sky radiation defines
+    daytime when available, otherwise supply timestamps in local time
+    (06:00–18:00). Control-function HAC tests evaluate the residual term
+    conditional on observed weather so ordinary dispersion (M -> Y) without
+    aerosol feedback (Y -> M) or exclusion violation yields low risk. When
+    more excluded instruments than endogenous weather columns are supplied,
+    a HAC-robust Hansen J test also screens for exclusion violations.
     """
     schema = _roles(df, target, schema)
     if type(n_splits) is not int or n_splits < 2 or type(embargo) is not int or embargo < 0:
@@ -264,8 +393,10 @@ def audit_aerosol_feedback(
     projected = np.full_like(m, np.nan)
     folds = []
     held = np.zeros(len(work), dtype=bool)
-    for train, test in time_series_cv(work, n_splits=n_splits, gap=embargo):
+    fold_ids = np.full(len(work), -1, dtype=int)
+    for fold_idx, (train, test) in enumerate(time_series_cv(work, n_splits=n_splits, gap=embargo)):
         held[test] = True
+        fold_ids[test] = fold_idx
         projected[test], strength = _project(g, z, m, train, test)
         folds.append(
             dict(
@@ -291,16 +422,17 @@ def audit_aerosol_feedback(
     for j, col in enumerate(schema.exogenous_synoptic):
         if col.lower().removesuffix("_era5") == "ssrdc":
             daylight = z[:, j] > 0
+    v_mat = m - projected
     rows = []
     for j, name in enumerate(names):
         key = name.lower().removesuffix("_era5")
         windows = {"all": held}
         if key in _RADIATION:
-            windows = {"day": daylight & (m[:, j] > 0)}
+            windows = {"day": held & daylight & (m[:, j] > 0)}
         elif key in _HEIGHT:
-            windows = {"day": daylight, "night": ~daylight}
+            windows = {"day": held & daylight, "night": held & ~daylight}
         for window, mask in windows.items():
-            test_result = _association(y, m[:, j], m[:, j] - projected[:, j], mask)
+            test_result = _control_function_test(y, g, m, v_mat, fold_ids, mask, j)
             rows.append(dict(variable=name, window=window, **test_result))
     if all(row["status"] == "unavailable" for row in rows):
         raise DataError("No usable concentration and weather window for feedback screening.")
@@ -308,6 +440,12 @@ def audit_aerosol_feedback(
     risk: Literal["low", "moderate", "high"] = (
         "high" if peak >= 3 else "moderate" if peak >= 1.96 else "low"
     )
+    if weak:
+        excl_status: _ExclusionStatus = "unavailable"
+        overid_stat: float | None = None
+        overid_p: float | None = None
+    else:
+        excl_status, overid_stat, overid_p = _hansen_j_overid(y, g, m, z, held)
     return AerosolFeedbackAudit(
         "weak_iv" if weak else risk,
         risk,
@@ -319,6 +457,9 @@ def audit_aerosol_feedback(
         residuals,
         pd.DataFrame(folds),
         pd.DataFrame(rows, dtype=object),
+        exclusion_status=excl_status,
+        overid_stat=overid_stat,
+        overid_p_value=overid_p,
     )
 
 
@@ -395,35 +536,76 @@ class _ExogenousIVEngine:
         index = pd.DatetimeIndex(fit.df.index)
         y = fit.df[fit.species[0]].to_numpy(dtype=float, na_value=np.nan)
         m = fit.df[list(audit.schema.feedback_prone)].to_numpy(dtype=float)
+        z_raw = fit.df[list(audit.schema.exogenous_synoptic)].to_numpy(dtype=float)
         projected = audit.projected.to_numpy(dtype=float)
         clock = _geometry(index)
         reference = m[index <= audit.folds.train_end.iloc[0]].mean(axis=0)
         std = np.full(len(y), np.nan)
         iv = std.copy()
-        reason = (
+        global_refusal = (
             "Weak instruments. Point identification refused." if audit.weak_iv_warning else None
         )
+        reason = global_refusal
+        excl_status: _ExclusionStatus = audit.exclusion_status
+        overid_stat: float | None = audit.overid_stat
+        overid_p: float | None = audit.overid_p_value
         # The first holdout supplies Stage 2 training data only. Both paths
         # use identical forward dates, controls and a frozen weather reference.
-        for fold in audit.folds.iloc[1:].to_dict("records"):
+        eval_folds = audit.folds.iloc[1:].to_dict("records")
+        fold_alpha = 0.01 / max(1, len(eval_folds))
+        for fold in eval_folds:
             train = (index <= fold["train_end"]) & np.isfinite(projected[:, 0]) & np.isfinite(y)
             test = (index >= fold["test_start"]) & (index <= fold["test_end"]) & np.isfinite(y)
             if train.sum() <= 2 * m.shape[1] + clock.shape[1]:
                 raise DataError("Insufficient earlier OOF rows for the second stage.")
+            if global_refusal is None:
+                fold_excl, fold_j, fold_p = _hansen_j_overid(
+                    y, clock, m, z_raw, train, alpha=fold_alpha
+                )
+            else:
+                fold_excl, fold_j, fold_p = "unavailable", None, None
+            fold_refused = global_refusal is not None or fold_excl == "rejected"
             naive, structural = _slopes(
-                m[train], projected[train], y[train], clock[train], mode if reason is None else None
+                m[train],
+                projected[train],
+                y[train],
+                clock[train],
+                None if fold_refused else mode,
             )
             contrast = m[test] - reference
             std[test] = y[test] - contrast @ naive
-            if structural is None:
-                reason = reason or "Rank-deficient second stage. Point identification refused."
+            if fold_excl == "rejected":
+                excl_status = "rejected"
+                overid_stat, overid_p = fold_j, fold_p
+                j_txt = f"{fold_j:.2f}" if fold_j is not None else "n/a"
+                p_txt = f"{fold_p:.3g}" if fold_p is not None else "n/a"
+                reason = reason or (
+                    f"Overidentification test rejected instrument exclusion restriction "
+                    f"(Hansen J={j_txt}, p={p_txt}). "
+                    "Synoptic instruments may directly affect concentration; report partial_identification_bounds()."
+                )
+            elif structural is None:
+                global_refusal = (
+                    global_refusal or "Rank-deficient second stage. Point identification refused."
+                )
+                reason = reason or global_refusal
             else:
                 iv[test] = y[test] - contrast @ structural
         if np.isinf(std).any() or np.isinf(iv).any():
             raise DataError("Non-finite adjustment. Check the input scales.")
         if not np.isfinite(std).any():
-            reason = reason or "No evaluable concentration after warm-up."
-        if reason:
+            global_refusal = global_refusal or "No evaluable concentration after warm-up."
+            reason = reason or global_refusal
+        if audit.exclusion_status == "rejected":
+            excl_status = "rejected"
+            j_txt = f"{audit.overid_stat:.2f}" if audit.overid_stat is not None else "n/a"
+            p_txt = f"{audit.overid_p_value:.3g}" if audit.overid_p_value is not None else "n/a"
+            reason = reason or (
+                f"Overidentification test rejected instrument exclusion restriction "
+                f"(Hansen J={j_txt}, p={p_txt}). "
+                "Synoptic instruments may directly affect concentration; report partial_identification_bounds()."
+            )
+        if global_refusal:
             iv[:] = np.nan
         df = pd.DataFrame(
             {"observed": y, "standard": std, "normalised": iv, "delta_feedback": iv - std},
@@ -431,7 +613,7 @@ class _ExogenousIVEngine:
         )
         ok = np.isfinite(iv)
         share = None
-        if ok.any() and np.abs(y[ok]).sum() > 0:
+        if reason is None and ok.any() and np.abs(y[ok]).sum() > 0:
             share = float(np.abs(iv[ok] - std[ok]).sum() / np.abs(y[ok]).sum())
         if reason is None:
             df.attrs["normet_exogenous_iv"] = {
@@ -449,6 +631,9 @@ class _ExogenousIVEngine:
                 "feedback_share": share,
                 "reason": reason,
                 "status": "unavailable" if reason else "completed",
+                "exclusion_status": excl_status,
+                "overid_stat": overid_stat,
+                "overid_p_value": overid_p,
             },
         )
 
@@ -468,7 +653,8 @@ def normalise_exogenous_iv(
     to the first training prefix. The structural response uses earlier OOF
     predictions as instruments (2SLS) or includes their residuals as controls.
     The first holdout is reserved for training. Identification is conditional
-    on exogeneity, exclusion and a stable linear response.
+    on exogeneity, exclusion and a stable linear response; when over-identified,
+    a forward-only Hansen J test refuses point identification on exclusion failure.
     """
     schema = _roles(df, target, schema)
     engine = resolve_engine("exogenous_iv")
@@ -489,6 +675,9 @@ def normalise_exogenous_iv(
         meta["status"] == "completed",
         meta["feedback_share"],
         meta["reason"],
+        exclusion_status=meta["exclusion_status"],
+        overid_stat=meta["overid_stat"],
+        overid_p_value=meta["overid_p_value"],
     )
 
 

@@ -119,6 +119,9 @@ class DiagnosticSignals:
     feedback_first_stage_r2_oof: float | None = None
     feedback_share: float | None = None
     feedback_corrected: bool | None = None
+    feedback_exclusion_status: (
+        Literal["passed", "rejected", "untestable_just_identified", "unavailable"] | None
+    ) = None
     # PR-07
     climate_offset_ratio: float | None = None
     climate_penalty_dominant: bool | None = None
@@ -378,6 +381,7 @@ def extract_diagnostic_signals(
             feedback_first_stage_r2_oof=fb.get("first_stage_r2_oof"),
             feedback_share=fb.get("feedback_share"),
             feedback_corrected=fb.get("point_identified"),
+            feedback_exclusion_status=fb.get("exclusion_status"),
         )
 
     # PR-07. Read result fields without importing the analysis domain.
@@ -567,15 +571,30 @@ def evaluate_epistemic_audit(
             if s.feedback_first_stage_f is not None and s.feedback_first_stage_f < 10
             else "feedback_first_stage_r2_oof",
         )
+    if s.feedback_exclusion_status == "rejected":
+        add(
+            "W_IV_EXCLUSION_VIOLATED",
+            "feedback",
+            "Overidentification test rejected instrument exclusion restriction. Report partial identification bounds.",
+            "feedback_exclusion_status",
+        )
+    elif s.feedback_exclusion_status == "untestable_just_identified" and s.feedback_corrected:
+        add(
+            "I_IV_EXCLUSION_UNTESTABLE",
+            "feedback",
+            "Just-identified IV cannot test instrument exclusion (synoptic winds may directly advect pollutants).",
+            "feedback_exclusion_status",
+        )
     if s.feedback_collider_severity in ("moderate", "high"):
         add(
             "W_TRAP3_COLLIDER_RISK",
             "feedback",
-            "Concentration is associated with residual weather. Check the exclusion restriction.",
+            "Control-function test detected endogeneity or exclusion violation. Check feedback and advection assumptions.",
             "feedback_collider_severity",
         )
         if s.feedback_collider_severity == "high" and (
             weak_iv
+            or s.feedback_exclusion_status == "rejected"
             or not s.feedback_corrected
             or s.feedback_first_stage_f is None
             or s.feedback_first_stage_r2_oof is None

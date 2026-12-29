@@ -426,9 +426,22 @@ _PERCENTILES = (50, 90, 95, 98, 99)
 
 
 def _daily_draws(
-    draws: np.ndarray, dates: pd.DatetimeIndex, *, ozone: bool
-) -> tuple[np.ndarray, pd.DatetimeIndex]:
-    """Form daily values within each trajectory, never across weather replicates."""
+    draws: np.ndarray,
+    dates: pd.DatetimeIndex,
+    *,
+    ozone: bool,
+    min_hours_per_day: int = 18,
+) -> tuple[np.ndarray, pd.DatetimeIndex, int]:
+    """Form daily values within each trajectory, never across weather replicates.
+
+    For hourly inputs, days with at least ``min_hours_per_day`` valid hourly
+    observations (default 18, matching the standard 75% WHO/EPA/DEFRA daily
+    capture threshold) are averaged independently per trajectory; days with
+    fewer hours are dropped and counted in the third return element.
+    """
+    _integer("min_hours_per_day", min_hours_per_day, 1)
+    if min_hours_per_day > 24:
+        raise ConfigError("min_hours_per_day must be between 1 and 24.")
     values = np.asarray(draws, dtype=float)
     if (
         values.ndim not in (2, 3)
@@ -441,20 +454,40 @@ def _daily_draws(
         raise DataError("Dates must be valid, unique and increasing.")
     days = dates.normalize()
     if days.is_unique:
-        return values.reshape(values.shape[0], -1, len(days)), days
+        return values.reshape(values.shape[0], -1, len(days)), days, 0
     if ozone:
         raise ConfigError("Supply precomputed daily maximum 8-hour means for the O3 preset.")
-    unique = days.unique()
+    offsets = dates - days
+    if (offsets % pd.Timedelta(hours=1) != pd.Timedelta(0)).any():
+        raise DataError("Sub-daily draws must align to whole-hour timestamps.")
+    reshaped = values.reshape(values.shape[0], -1, len(dates))
+    codes, raw_unique = pd.factorize(days, sort=False)
+    unique = pd.DatetimeIndex(raw_unique)
+    counts = np.bincount(codes)
+    if (counts > 25).any():
+        raise DataError("Sub-daily draws must have at most one observation per hour.")
     if (
-        len(days) != 24 * len(unique)
-        or not np.array_equal(days.to_numpy(), np.repeat(unique.to_numpy(), 24))
-        or not (
-            (dates - days) == pd.to_timedelta(np.tile(np.arange(24), len(unique)), unit="h")
-        ).all()
+        len(days) == 24 * len(unique)
+        and (counts == 24).all()
+        and (offsets == pd.to_timedelta(np.tile(np.arange(24), len(unique)), unit="h")).all()
     ):
-        raise DataError("Supply one value per day or complete 24-hour days.")
-    hourly = values.reshape(values.shape[0], -1, len(unique), 24)
-    return _bounded_mean(hourly, axis=-1), unique
+        hourly = reshaped.reshape(values.shape[0], -1, len(unique), 24)
+        return _bounded_mean(hourly, axis=-1), unique, 0
+    valid = counts >= min_hours_per_day
+    dropped = int((~valid).sum())
+    if not valid.any():
+        raise DataError(
+            f"No days meet min_hours_per_day={min_hours_per_day} "
+            f"({len(unique)} incomplete day(s); max {int(counts.max())} hours)."
+        )
+    edges = np.r_[0, np.cumsum(counts)]
+    kept_indices = np.flatnonzero(valid)
+    daily = np.empty((reshaped.shape[0], reshaped.shape[1], len(kept_indices)), dtype=float)
+    for out_pos, day_idx in enumerate(kept_indices):
+        daily[..., out_pos] = _bounded_mean(
+            reshaped[..., edges[day_idx] : edges[day_idx + 1]], axis=-1
+        )
+    return daily, unique[valid], dropped
 
 
 def _bounded_mean(values: np.ndarray, *, axis: int) -> np.ndarray:
@@ -553,6 +586,7 @@ def normalise_distributional_tails(
     pollutant: str | None = None,
     calibration_end: str | None = None,
     pot_quantile: float | None = None,
+    min_hours_per_day: int = 18,
 ) -> DistributionalTailResult:
     """Standardise tails from complete conditional samples on a common daily grid.
 
@@ -564,9 +598,12 @@ def normalise_distributional_tails(
     December belongs to the following year's DJF.
 
     WHO2021 uses daily means in µg/m³ (CO in mg/m³) or daily maximum 8-hour
-    means for O3. Complete hourly days are averaged separately per trajectory.
-    A numeric threshold uses the supplied concentration units. Expected counts
-    cover only represented days.
+    means for O3. Hourly inputs are averaged separately per trajectory for every
+    day with at least ``min_hours_per_day`` hours (default 18, matching standard
+    75% daily air-quality data capture); days below this threshold are dropped
+    and counted in ``metadata["n_days_dropped_incomplete"]``. A numeric threshold
+    uses the supplied concentration units. Expected counts cover only represented
+    days.
 
     POT requires a disjoint calibration block ending on calibration_end (inclusive).
     One subsequent day is embargoed. Fit a GPD above its empirical pot_quantile
@@ -608,13 +645,18 @@ def normalise_distributional_tails(
         ):
             raise ConfigError("Use a finite threshold or select WHO2021 with a pollutant.")
         level = float(threshold)
-    values, days = _daily_draws(array, dates, ozone=ozone)
+    values, days, dropped_days = _daily_draws(
+        array, dates, ozone=ozone, min_hours_per_day=min_hours_per_day
+    )
     metadata: dict[str, Any] = {
         "period": period,
         "weather_draws": values.shape[0],
         "conditional_replicates": values.shape[1],
         "pollutant": pollutant,
         "threshold_source": threshold,
+        "min_hours_per_day": min_hours_per_day,
+        "n_days_retained": int(len(days)),
+        "n_days_dropped_incomplete": dropped_days,
     }
     peaks = None
     if tail_method == "pot_gpd":

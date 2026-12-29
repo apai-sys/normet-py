@@ -198,6 +198,8 @@ def test_identity_scale_labelled_split_and_noiseless_week():
         {"train_size": True},
         {"n_boot": 0},
         {"transform": "auto"},
+        {"met_head": "mlp"},
+        {"allow_gaps": "yes"},
         {"block_length": 0},
         {"embargo": -1},
     ],
@@ -235,9 +237,11 @@ def test_no_silent_fallback_or_irregular_input():
     ):
         with pytest.raises(nm.ConfigError):
             engine.intervene(fit, **kw)
+    irregular = df.copy()
+    irregular.loc[25, "date"] = irregular.loc[25, "date"] + pd.Timedelta(minutes=17)
     for bad in (
         df.iloc[::-1],
-        df.drop(25),
+        irregular,
         df.assign(NO2=0),
         df.assign(temp=np.inf),
         df.assign(date=df.date[0]),
@@ -245,6 +249,16 @@ def test_no_silent_fallback_or_irregular_input():
     ):
         with pytest.raises(nm.DataError):
             engine.fit(bad, "NO2", covariates=MET)
+    # Strict allow_gaps=False rejects regular-grid missing timestamps and NaNs.
+    with pytest.raises(nm.DataError, match="regularly spaced"):
+        engine.fit(df.drop(25), "NO2", covariates=MET, config=nm.ShockSSMConfig(allow_gaps=False))
+    with pytest.raises(nm.DataError, match="finite"):
+        engine.fit(
+            df.assign(NO2=np.where(np.arange(len(df)) == 25, np.nan, df.NO2)),
+            "NO2",
+            covariates=MET,
+            config=nm.ShockSSMConfig(allow_gaps=False),
+        )
     with pytest.raises(nm.ModelError):
         nm.ShockSSMWorldModel().normalise()
 
@@ -346,3 +360,88 @@ def test_seasonal_pool_uses_the_evaluation_month_for_every_weather_row():
     expected = y[241:] * np.mean(scenarios, axis=0) / np.exp(result.states.weather.iloc[241:])
     np.testing.assert_allclose(result.df.paired.iloc[241:], expected)
     assert np.ptp(scenarios[0]) > 0.01
+
+
+def test_masked_gaps_and_nans_preserve_step_recovery_and_kkt_optimality():
+    from normet.world_model.shock_ssm import _masked_admm
+
+    # Direct KKT check: unobserved entries have zero data-fidelity residual.
+    rng = np.random.default_rng(11)
+    n = 160
+    r = rng.normal(0, 0.04, n)
+    r[60:105] -= 0.7
+    mask = np.ones(n, dtype=bool)
+    mask[[8, 35, 36, 75, 120]] = False
+    r_poisoned = r.copy()
+    r_poisoned[~mask] = 999.0
+    trend, shock = _masked_admm(r_poisoned, mask, 0.5, 1e5, tol=1e-7)
+    eta = np.where(mask, r_poisoned - trend - shock, 0.0)
+    d2 = np.diff(np.eye(n), n=2, axis=0)
+    np.testing.assert_allclose(eta, 2e5 * d2.T @ (d2 @ trend), atol=1e-4)
+    assert shock[80] - shock[20] == pytest.approx(-0.7, abs=0.08)
+
+    # End-to-end with dropped hours and NaN target observations.
+    df, start, stop = _record(3, n=960)
+    gappy = df.drop(index=[25, 120, 121, 510]).reset_index(drop=True)
+    gappy.loc[40, "NO2"] = np.nan
+    res = nm.ShockSSMWorldModel().fit(gappy, "NO2", MET).normalise()
+    assert res.metadata["n_missing_steps"] == 5
+    assert len(res.df) == len(gappy)
+    assert len(res.events) == 1
+    assert res.events.iloc[0].relative_change == pytest.approx(-0.40, abs=0.06)
+
+
+def test_real_my1_lockdown_and_my1_pm25_with_nans():
+    my1 = nm.datasets.load_my1()
+    met_my1 = ["ws", "wd", "temp", "RH", "atmos_pres", "blh", "tcc", "tp", "ssrd"]
+    cfg_tree = nm.ShockSSMConfig(train_size=70 * 24, embargo=24, met_head="tree", seed=42)
+    res_tree = nm.ShockSSMWorldModel(cfg_tree).fit(my1, "NO2", met_my1).normalise()
+    assert res_tree.metadata["n_missing_steps"] == 63
+    assert len(res_tree.df) == len(my1)
+    f = res_tree.df
+    pre = (f.index >= "2020-02-15") & (f.index < "2020-03-16")
+    lock = (f.index >= "2020-03-23") & (f.index <= "2020-04-30")
+    fwd_chg = f.loc[lock, "normalised"].mean() / f.loc[pre, "normalised"].mean() - 1
+    pair_chg = f.loc[lock, "paired"].mean() / f.loc[pre, "paired"].mean() - 1
+    # Must recover the sharp UK March 2020 lockdown NO2 reduction without wild explosions.
+    assert -0.60 <= fwd_chg <= -0.25
+    assert -0.60 <= pair_chg <= -0.25
+    assert not res_tree.events.empty
+    march_events = res_tree.events[
+        (res_tree.events["start"] >= "2020-03-15")
+        & (res_tree.events["start"] <= "2020-04-05")
+        & (res_tree.events["relative_change"] < -0.15)
+    ]
+    assert not march_events.empty
+
+    # GAM head also runs cleanly on raw MY1 without interpolation and stays physically bounded.
+    cfg_gam = nm.ShockSSMConfig(train_size=70 * 24, embargo=24, met_head="gam", seed=42)
+    res_gam = nm.ShockSSMWorldModel(cfg_gam).fit(my1, "NO2", met_my1).normalise()
+    fg = res_gam.df
+    gam_chg = fg.loc[lock, "normalised"].mean() / fg.loc[pre, "normalised"].mean() - 1
+    assert -0.60 <= gam_chg <= -0.25
+
+    # Raw MY1_PM25 has 141 NaNs and negative baseline readings -> identity transform succeeds natively.
+    my1_pm = nm.datasets.load_my1_pm25()
+    met_pm = ["ws", "wd", "temp", "blh", "ssrd", "tcc", "tp"]
+    cfg_pm = nm.ShockSSMConfig(
+        train_size=70 * 24, embargo=24, met_head="tree", transform="identity", seed=42
+    )
+    res_pm = nm.ShockSSMWorldModel(cfg_pm).fit(my1_pm, "pm25", met_pm).normalise()
+    assert res_pm.metadata["n_missing_steps"] >= 141
+    assert len(res_pm.df) == len(my1_pm)
+    assert res_pm.df["normalised"].notna().sum() > 3000
+
+
+def test_tree_head_small_train_and_multiday_outage_never_poison_recovery():
+    df, _, _ = _record(5, n=960)
+    # Remove a full 110-hour (>96h trailing window) instrument outage in evaluation.
+    outage = df.drop(index=range(480, 590)).reset_index(drop=True)
+    cfg = nm.ShockSSMConfig(train_size=45, embargo=1, met_head="tree", seed=17)
+    res = nm.ShockSSMWorldModel(cfg).fit(outage, "NO2", MET).normalise()
+    assert res.metadata["n_missing_steps"] == 110
+    # After the outage ends and enough observations accumulate, forward estimates resume cleanly.
+    tail_norm = res.df["normalised"].iloc[-200:]
+    assert tail_norm.notna().all() and np.isfinite(tail_norm).all()
+    if not res.events.empty:
+        assert np.isfinite(res.events[["ci_low", "ci_high"]].to_numpy()).all()

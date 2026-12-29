@@ -801,6 +801,7 @@ def diagnose_normalisation(
                 if (
                     design
                     and not audit.weak_iv_warning
+                    and audit.exclusion_status != "rejected"
                     and normalised_col == "normalised"
                     and {"standard", "delta_feedback"} <= set(norm_al)
                     and np.array_equal(norm_al["delta_feedback"], y_norm - norm_al["standard"])
@@ -816,6 +817,11 @@ def diagnose_normalisation(
                 if audit.weak_iv_warning:
                     warn_list.append(
                         "Trap 3 weak instruments. Report partial identification bounds."
+                    )
+                if audit.exclusion_status == "rejected":
+                    warn_list.append(
+                        "Trap 3 overidentification test rejected instrument exclusion restriction. "
+                        "Synoptic instruments may directly affect concentration; report partial_identification_bounds()."
                     )
                 if audit.collider_severity in ("moderate", "high"):
                     warn_list.append(

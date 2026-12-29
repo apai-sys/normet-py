@@ -278,7 +278,14 @@ def test_missing_targets_and_empty_radiation_window_are_not_negative_evidence():
 
 def test_weak_iv_does_not_hide_severe_collider_risk():
     df, _ = _coupled(720)
-    iv = nm.normalise_exogenous_iv(df.assign(z850=0), "PM25")
+    rng = np.random.default_rng(77)
+    # Weak first-stage OOF R2 (< 0.15 -> weak_iv_warning=True) yet non-zero
+    # instrument: point identification is refused while control-function test
+    # still detects strong aerosol-BLH feedback.
+    weak_z = 0.35 * df.z850 + rng.normal(scale=1.0, size=len(df))
+    iv = nm.normalise_exogenous_iv(df.assign(z850=weak_z), "PM25")
+    assert iv.weak_iv_warning and not iv.point_identified
+    assert iv.audit.first_stage_r2_oof < 0.15
     s = extract_diagnostic_signals(iv, test_r2=0.95)
     assert s.feedback_collider_severity == "high"
     verdict = evaluate_epistemic_audit(s)
@@ -288,6 +295,77 @@ def test_weak_iv_does_not_hide_severe_collider_risk():
         "W_TRAP3_COLLIDER_RISK",
         "E_SEVERE_COLLIDER_UNCORRECTED",
     }
+
+
+def test_zero_feedback_valid_iv_has_low_risk_and_dead_iv_cannot_fabricate_feedback():
+    rng = np.random.default_rng(42)
+    n = 2400
+    dates = pd.date_range("2022", periods=n, freq="h")
+    z = rng.normal(size=n)
+    blh = 500 + 150 * z + 100 * rng.normal(size=n)
+    # Strong ordinary dispersion (M -> Y) with strictly zero aerosol feedback (Y -/-> M).
+    pm25 = 40 - 0.05 * blh + rng.normal(scale=3.0, size=n)
+    df = pd.DataFrame({"date": dates, "PM25": pm25, "blh": blh, "z850": z})
+    audit = nm.audit_aerosol_feedback(df, "PM25")
+    assert not audit.weak_iv_warning
+    assert audit.first_stage_f > 100
+    assert audit.severity == "low" and audit.collider_severity == "low"
+    assert (audit.tests["hac_t"].abs() < 1.96).all()
+    assert audit.exclusion_status == "untestable_just_identified"
+
+    # A completely dead instrument (z850 == 0) cannot separate M -> Y from Y -> M.
+    dead = nm.normalise_exogenous_iv(df.assign(z850=0.0), "PM25")
+    assert dead.weak_iv_warning and not dead.point_identified
+    assert dead.audit.severity == "weak_iv"
+    assert (dead.audit.tests["status"] == "unidentified_weak_iv").all()
+    assert dead.audit.tests["hac_t"].isna().all()
+
+
+def test_overidentified_hansen_j_passes_valid_iv_and_refuses_exclusion_violation():
+    rng = np.random.default_rng(123)
+    n = 2400
+    dates = pd.date_range("2022", periods=n, freq="h")
+    z1 = rng.normal(size=n)
+    z2 = rng.normal(size=n)
+    emissions = 50 + rng.normal(scale=7, size=n) - 8 * (np.arange(n) >= n // 2)
+    noise = rng.normal(scale=15, size=n)
+
+    # 1. Valid over-identified IV (both z500 and u850 excluded) with strong feedback.
+    c_valid = 50 + (emissions - 50 - 0.04 * (120 * z1 + 80 * z2 + noise)) / (1 - 0.04 * 10)
+    h_valid = 1000 + 120 * z1 + 80 * z2 - 10 * (c_valid - 50) + noise
+    df_valid = pd.DataFrame(
+        {"date": dates, "PM25": c_valid, "blh": h_valid, "z500": z1, "u850": z2}
+    )
+    iv_ok = nm.normalise_exogenous_iv(df_valid, "PM25")
+    assert iv_ok.point_identified
+    assert iv_ok.exclusion_status == "passed"
+    assert iv_ok.overid_p_value is not None and iv_ok.overid_p_value >= 0.05
+    assert iv_ok.audit.collider_severity == "high"
+
+    # 2. Synoptic advection exclusion violation (u850 -> PM25 directly, zero feedback).
+    h_adv = 500 + 120 * z1 + 80 * z2 + 100 * rng.normal(size=n)
+    c_adv = 40 - 0.05 * h_adv + 2.5 * z2 + rng.normal(scale=3.0, size=n)
+    df_adv = pd.DataFrame({"date": dates, "PM25": c_adv, "blh": h_adv, "z500": z1, "u850": z2})
+    iv_bad = nm.normalise_exogenous_iv(df_adv, "PM25")
+    assert not iv_bad.point_identified
+    assert iv_bad.exclusion_status == "rejected"
+    assert iv_bad.overid_p_value is not None and iv_bad.overid_p_value < 0.05
+    assert iv_bad.reason and "exclusion" in iv_bad.reason.lower()
+    assert iv_bad.df["normalised"].isna().all()
+    assert iv_bad.df["standard"].notna().any()
+    signals = extract_diagnostic_signals(iv_bad, test_r2=0.9)
+    assert signals.feedback_exclusion_status == "rejected"
+    verdict = evaluate_epistemic_audit(signals)
+    assert "W_IV_EXCLUSION_VIOLATED" in {f.code for f in verdict.findings}
+    assert verdict.verdict == "REFUSED"
+    json.dumps(iv_bad.to_dict(), allow_nan=False)
+
+    # 3. Over-identified weak instruments refuse Hansen J as unavailable rather than passing.
+    weak_overid = df_valid.assign(z500=0.0, u850=0.0)
+    iv_weak = nm.normalise_exogenous_iv(weak_overid, "PM25")
+    assert iv_weak.weak_iv_warning and not iv_weak.point_identified
+    assert iv_weak.exclusion_status == "unavailable"
+    assert iv_weak.overid_stat is None and iv_weak.overid_p_value is None
 
 
 def test_corrected_diagnostics_retain_design_and_require_matching_contrast():
