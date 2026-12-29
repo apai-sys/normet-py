@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError, ModelError
-from ..foundation.estimator import is_chronos_backend, resolve_n_samples
+from ..model.engines import engine_for, resolve_n_samples
 from ..utils._omp import tree_threads
 from ..utils.features import extract_features, model_feature_names
 from ..utils.prepare import log1p_target, process_date
@@ -84,8 +84,8 @@ def cross_fit_decompose(
     )
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     _validate_shared_options(_cfg)
-    if is_chronos_backend(_cfg.backend):
-        raise ConfigError("`cross_fit_decompose` applies to trained AutoML backends, not chronos.")
+    if engine_for(_cfg.backend).name != "tree":
+        raise ConfigError("`cross_fit_decompose` requires a trained AutoML backend.")
     if method not in ("emission", "meteorology", "emission_shapley"):
         raise ConfigError(
             f"Unsupported `method` {method!r}: expected 'meteorology', 'emission', or 'emission_shapley'."

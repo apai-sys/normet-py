@@ -11,8 +11,10 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError
+from ..model.engines import fit_regression as build_model
+from ..model.engines import run_folds, run_scalar, scalar_engine
 from ..model.predict import ml_predict
-from ..model.train import build_model, train_model
+from ..model.train import train_model
 from ..utils._config import DEFAULT_SEED, resolve_workers
 from ..utils.cv import blocked_time_cv
 from ..utils.features import extract_features
@@ -25,8 +27,6 @@ from .normalise import (
     _is_time_feature,
     _prepare_cv_base,
     _prepare_cv_fold,
-    crossfit_normalise,
-    dml_normalise,
     normalise,
 )
 
@@ -161,92 +161,40 @@ def _deweather_series(
     icn_pipeline: Any = None,
 ) -> tuple[pd.DataFrame, pd.Series]:
     """Deweather one scalar column and return ``(result_df, aligned_estimate_series)``."""
-    if method == "icn":
-        from ..foundation import ChronosEstimator, ICNDesign, normalise_in_context, to_indexed_frame
-
-        keep_cols = list(
-            dict.fromkeys([c for c in ("date", target_col, *covariates) if c in df.columns])
+    engine = scalar_engine(method, backend)
+    folds: dict[str, Any] = {"n_splits": n_splits, "embargo": embargo}
+    if method == "dml":
+        folds.update(cutoff_days=cutoff_days, compute_oof_metrics=False)
+    icn = {
+        k: v
+        for k, v in (
+            ("estimator", icn_estimator),
+            ("design", icn_design),
+            ("pipeline", icn_pipeline),
         )
-        indexed = to_indexed_frame(df[keep_cols])
-        est = (
-            icn_estimator
-            if icn_estimator is not None
-            else ChronosEstimator(met_covariates=covariates)
-        )
-        if icn_design is not None:
-            design = icn_design
-        else:
-            min_ctx = (
-                min(336, max(48, len(indexed) // 4))
-                if len(indexed) <= int(getattr(est, "context_length", 2048)) + 336
-                else None
-            )
-            design = ICNDesign.v1(log_transform=bool(log_transform), seed=seed, min_context=min_ctx)
-        icn_res = normalise_in_context(
-            est,
-            indexed,
-            target_col,
-            design=design,
-            pipeline=icn_pipeline,
-            met_features=list(variables_resample) if variables_resample is not None else None,
-            schema="normet",
-        )
-        res = icn_res.to_normet_frame(include_factual=True)
-    elif method == "world_model" or str(backend).lower() == "world_model":
-        from ..world_model.latent_wm import WorldModelConfig, fit_world_model
-        from .normalise import _world_model_met_cols
-
-        met_cols = _world_model_met_cols(df, covariates, variables_resample)
-        wm_kwargs = {**(model_config or {}), "seed": int((model_config or {}).get("seed", seed))}
-        wm = fit_world_model(df, [target_col], met_cols, config=WorldModelConfig(**wm_kwargs))
-        res = wm.normalise(df, paired=bool(use_paired), method="auto").to_normet_frame(target_col)
-    elif method in ("dml", "crossfit"):
-        common: dict[str, Any] = {
-            "target": target_col,
-            "covariates": covariates,
-            "variables_resample": variables_resample,
-            "backend": backend,
-            "model_config": model_config,
-            "n_splits": n_splits,
-            "embargo": embargo,
-            "paired": "log_ratio" if log_transform else "additive",
-            "n_samples": n_samples,
-            "log_transform": log_transform,
-            "seed": seed,
-            "n_cores": n_cores,
-            "verbose": verbose,
-        }
-        res = (
-            dml_normalise(df, cutoff_days=cutoff_days, compute_oof_metrics=False, **common)
-            if method == "dml"
-            else crossfit_normalise(df, **common)
-        ).normalised
-    else:
-        df_prep, mdl = build_model(
-            df,
-            target=target_col,
-            backend=backend,
-            covariates=covariates,
-            model_config=model_config,
-            seed=seed,
-            n_cores=n_cores,
-            verbose=verbose,
-            log_transform=bool(log_transform),
-        )
-        res = normalise(
-            df_prep,
-            mdl,
-            covariates=covariates,
-            variables_resample=variables_resample,
-            n_samples=n_samples,
-            paired="log_ratio" if log_transform else True,
-            seed=seed,
-            n_cores=n_cores,
-            verbose=verbose,
-            log_transform=bool(log_transform),
-        )
-    col = "paired" if (use_paired and "paired" in res.columns) else "normalised"
-    return res, res[col].astype(float)
+        if v is not None
+    }
+    result = run_scalar(
+        engine,
+        df,
+        target_col,
+        covariates=covariates,
+        variables_resample=variables_resample,
+        backend=backend,
+        model_config=model_config,
+        seed=seed,
+        n_samples=n_samples,
+        paired=use_paired
+        if engine.name == "world_model"
+        else ("log_ratio" if log_transform else "additive"),
+        log_transform=log_transform,
+        n_cores=n_cores,
+        verbose=verbose,
+        folds=folds,
+        icn=icn,
+    )
+    col = "paired" if use_paired else "normalised"
+    return result.df, result.df[col].astype(float)
 
 
 def normalise_ox_invariant(
@@ -346,7 +294,7 @@ def normalise_ox_invariant(
     nox_df, nox_dew_s = _deweather_series(work_chem, "_NOx_mol", seed=seed + 101, **dw_kw)
 
     common_idx = ox_dew_s.index.intersection(nox_dew_s.index)
-    if method == "icn":
+    if scalar_engine(method, backend).name == "icn":
         fin_mask = ox_dew_s.reindex(common_idx).notna() & nox_dew_s.reindex(common_idx).notna()
         common_idx = common_idx[fin_mask.to_numpy(dtype=bool)]
         if len(common_idx) == 0:
@@ -683,7 +631,8 @@ def _deweather_structural_g(
     else:
         # method == "dml": fit factual partially-linear Robinson DML model y = m(t) + g(P_obs, W_obs, tau),
         # then shift g's weather-marginal expectation from P_obs to P_dew on each held-out fold.
-        dml_fact = dml_normalise(
+        dml_fact = run_folds(
+            "dml",
             df_fact,
             target=target_col,
             covariates=sec_covs,
@@ -773,7 +722,7 @@ def _deweather_structural_g(
             obs_al, fact_al, cond_norm, mode=paired_mode, floor=1e-6
         )
 
-    col = "paired" if (use_paired and "paired" in cond_df.columns) else "normalised"
+    col = "paired" if use_paired else "normalised"
     return cond_df, cond_df[col].astype(float)
 
 

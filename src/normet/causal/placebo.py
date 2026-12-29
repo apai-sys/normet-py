@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.engine import engine_operation, resolve_engine
 from ..utils._config import resolve_workers
 from ..utils._time import to_datetime_coerced
 from ..utils.logging import get_logger
@@ -38,7 +39,7 @@ def _resolve_chronos_scm_kwargs(
     """Prepare shared-estimator kwargs so Chronos SCM batches load weights once."""
     if str(scm_backend or "ascm").lower() != "chronos":
         return False, dict(kwargs)
-    from ..foundation import ChronosEstimator
+    engine = resolve_engine("chronos")
 
     kw = dict(kwargs)
     est = kw.pop("estimator", None)
@@ -49,11 +50,7 @@ def _resolve_chronos_scm_kwargs(
         if val is not None and k not in mc:
             mc[k] = val
     if est is None:
-        est = (
-            ChronosEstimator.load(model_path, device=mc.get("device"))
-            if model_path is not None
-            else ChronosEstimator(**mc)
-        )
+        est = engine_operation(engine, "estimator")(model_path, **mc)
     if getattr(est, "_pipeline", None) is None:
         est._load_pipeline()
     kw["estimator"] = est

@@ -13,9 +13,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.engine import EngineFit, check_options
 from ..core.exceptions import ConfigError
+from ..model.engines import engine_for, non_default_options
+from ..model.engines import fit_regression as build_model
 from ..model.predict import ml_predict
-from ..model.train import build_model
 from ..utils import progress
 from ..utils._config import DEFAULT_SEED, resolve_config, resolve_workers
 from ..utils.features import extract_features
@@ -168,6 +170,7 @@ def rolling(
     """
     loc = locals()
     overrides = {f.name: loc[f.name] for f in fields(RollingConfig) if f.name in loc}
+    check_options("rolling", kwargs, RollingConfig)
     _cfg = _resolve_rolling_config(config=config or RollingConfig(), **overrides, **kwargs)
 
     if df is None:
@@ -182,13 +185,11 @@ def rolling(
     if _cfg.target not in df.columns:
         raise ValueError(f"`df` does not contain the target column '{_cfg.target}'.")
 
-    if model is not None:
-        from ..foundation.estimator import ChronosEstimator
-
-        if isinstance(model, ChronosEstimator):
-            raise ConfigError(
-                "rolling is not available for the chronos backend: it normalises each window with a fitted model's response to the calendar variables, which Chronos reads off the target's own history instead. Use flaml or lightgbm."
-            )
+    engine = engine_for(_cfg.backend, model)
+    if engine.name not in ("tree", "world_model"):
+        raise ConfigError(
+            f"rolling is not available for the {'chronos' if engine.name == 'icn' else engine.name} backend."
+        )
 
     pre_logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
     if _cfg.input_is_log1p and not _cfg.log_transform:
@@ -224,11 +225,26 @@ def rolling(
     if input_is_prelogged:
         result["observed"] = np.expm1(result["observed"].to_numpy(dtype=float))
 
-    from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
-
-    if isinstance(model, SeparableWorldModel) or (
-        model is None and str(_cfg.backend).strip().lower() == "world_model"
-    ):
+    if engine.name == "world_model":
+        unsupported = non_default_options(
+            _cfg,
+            (
+                "stratify_by",
+                "conditional_k",
+                "conditional_on",
+                "resample_pools",
+                "sampling",
+                "block_hours",
+                "back_transform",
+                "smearing_factor",
+            ),
+        )
+        if _cfg.log_transform and not input_is_prelogged:
+            unsupported.append("log_transform")
+        if not isinstance(_cfg.paired, bool):
+            unsupported.append("non-boolean paired")
+        if unsupported:
+            raise ConfigError(f"World-model rolling does not support {unsupported}.")
         if input_is_prelogged:
             # SeparableWorldModel always models physical-scale concentrations directly.
             df_work["value"] = np.expm1(df_work["value"].to_numpy(dtype=float))
@@ -245,24 +261,22 @@ def rolling(
                 .reset_index(drop=True)
             )
             result = df_work.set_index("date")[["value"]].rename(columns={"value": "observed"})
-        wm_model: SeparableWorldModel
-        df_wm_base = df_work.set_index("date")
+        wm_model: Any = model
         if model is None:
             if not _cfg.covariates:
                 raise ValueError("When `model` is None you must provide `covariates` for training.")
             met_cols_wm = [f for f in _cfg.covariates if not _is_time_feature(f)]
-            wm_model = fit_world_model(
-                df_wm_base,
-                target_cols=["value"],
-                met_cols=met_cols_wm,
-                config=WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed)),
-            )
+            if not _cfg.refit_per_window:
+                wm_model = engine.fit(
+                    df_work.set_index("date"),
+                    "value",
+                    covariates=met_cols_wm,
+                    model_config=_cfg.model_config,
+                    seed=int(_cfg.seed),
+                ).model
         else:
-            assert isinstance(model, SeparableWorldModel)
-            wm_model = model
-            for species in wm_model._species:
-                if species not in df_wm_base.columns and len(wm_model._species) == 1:
-                    df_wm_base[species] = df_wm_base["value"]
+            if len(wm_model._species) != 1:
+                raise ConfigError("rolling requires a world model of one species.")
             met_cols_wm = list(wm_model._met_cols)
         _check_world_model_selection(_cfg.variables_resample, met_cols_wm)
 
@@ -275,29 +289,35 @@ def rolling(
             end_excl = start_day + pd.Timedelta(days=_cfg.window_days)
             dfa = df_work.loc[(d_floor >= start_day) & (d_floor < end_excl)]
             name = window_column(i, total)
+            if _cfg.refit_per_window and len(dfa) < max(20, int(_cfg.min_pool_rows)):
+                raise ConfigError(f"{name} has too few rows for refit_per_window ({len(dfa)}).")
             if len(dfa) < 2:
                 continue
             small_pools += int(len(dfa) < int(_cfg.min_pool_rows))
             try:
                 dfa_idx = dfa.set_index("date")
                 win_wm = (
-                    fit_world_model(
+                    engine.fit(
                         dfa_idx,
-                        target_cols=["value"],
-                        met_cols=met_cols_wm,
-                        config=WorldModelConfig(
-                            **(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997)
-                        ),
-                    )
-                    if (_cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)))
+                        "value",
+                        covariates=met_cols_wm,
+                        model_config=_cfg.model_config,
+                        seed=int(_cfg.seed + i * 997),
+                    ).model
+                    if _cfg.refit_per_window
                     else wm_model
                 )
-                result[name] = win_wm.normalise(
-                    dfa_idx, paired=bool(_cfg.paired), method="exact"
+                species = win_wm._species[0]
+                if species not in dfa_idx:
+                    dfa_idx = dfa_idx.assign(**{species: dfa_idx["value"]})
+                result[name] = engine.intervene(
+                    EngineFit(dfa_idx, win_wm), paired=_cfg.paired, method="exact"
                 ).df["paired" if _cfg.paired else "normalised"]
             except (TypeError, ConfigError):
                 raise
             except Exception as e:
+                if _cfg.refit_per_window:
+                    raise
                 log.warning(
                     "%s: error in %s [%s..%s]: %s",
                     pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -310,9 +330,9 @@ def rolling(
 
     if _cfg.log_transform and not input_is_prelogged:
         df_work = log1p_target(df_work, "value")
-    if model is None:
-        if not _cfg.covariates:
-            raise ValueError("When `model` is None you must provide `covariates` for training.")
+    if model is None and not _cfg.covariates:
+        raise ValueError("When `model` is None you must provide `covariates` for training.")
+    if model is None and not _cfg.refit_per_window:
         df_work, model = build_model(
             df=df_work,
             target="value",
@@ -442,6 +462,8 @@ def rolling(
         end_excl = start_day + pd.Timedelta(days=_cfg.window_days)
         dfa = df_work.loc[(d_floor >= start_day) & (d_floor < end_excl)]
         name = window_column(i, total)
+        if _cfg.refit_per_window and len(dfa) < max(20, int(_cfg.min_pool_rows)):
+            raise ConfigError(f"{name} has too few rows for refit_per_window ({len(dfa)}).")
         if len(dfa) < 2:
             (log.info if _cfg.verbose else log.debug)(
                 "%s: %s skipped (not enough rows).",
@@ -452,8 +474,9 @@ def rolling(
         small_pools += int(len(dfa) < int(_cfg.min_pool_rows))
         try:
             win_model = model
-            if _cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)):
-                _, win_model = build_model(
+            if _cfg.refit_per_window:
+                # Keep both training and imputation local to the requested interval.
+                dfa, win_model = build_model(
                     df=dfa,
                     target="value",
                     backend=_cfg.backend,
@@ -489,12 +512,14 @@ def rolling(
                     cache=_cfg.cache,
                     paired=_cfg.paired,
                 )
-            result[name] = df_norm[
-                "paired" if (_cfg.paired and "paired" in df_norm.columns) else "normalised"
-            ]
+            if _cfg.paired and "paired" not in df_norm:
+                raise ConfigError("The selected engine did not produce paired estimates.")
+            result[name] = df_norm["paired" if _cfg.paired else "normalised"]
         except (TypeError, ConfigError):
             raise
         except Exception as e:
+            if _cfg.refit_per_window:
+                raise
             log.warning(
                 "%s: error in %s [%s..%s]: %s",
                 pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),

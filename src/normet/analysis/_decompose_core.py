@@ -22,6 +22,7 @@ from ..core.attribution import (  # noqa: F401 - compatibility exports
     _Player,
     _players_from_groups,
 )
+from ..core.engine import check_options
 from ..core.exceptions import ConfigError
 from ..io.trajectory import is_trajectory_qc_column
 from ..utils import progress
@@ -155,6 +156,7 @@ MET_PHYSICAL_GROUPS: dict[str, tuple[str, ...]] = {
 
 
 def _resolve_config(config: DecomposeConfig | None = None, **kwargs: Any) -> DecomposeConfig:
+    check_options("decompose", kwargs, DecomposeConfig)
     return resolve_config(DecomposeConfig, config, **kwargs)
 
 

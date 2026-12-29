@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from ..core.engine import EngineFit, engine_operation, resolve_engine
 from ..core.exceptions import ConfigError, DataError
+from ..model.engines import non_default_options
 from ..utils.prepare import process_date
 from ._decompose_core import (
     DecomposeConfig,
@@ -27,16 +29,13 @@ from .normalise import (
     _prepare_resample_context,
 )
 
-if TYPE_CHECKING:
-    from ..foundation import ChronosRunner
-
 
 def _decompose_world_model(
     df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
 ) -> pd.DataFrame:
     from ..core.time_align import _ensure_datetime_frame
-    from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
-    from .normalise import _is_time_feature
+
+    engine = resolve_engine("world_model")
 
     log = sys.modules["normet.analysis.decomposition"].log
 
@@ -44,6 +43,26 @@ def _decompose_world_model(
         raise ConfigError(
             f"Unsupported decomposition method: '{cfg.method}'. Must be one of 'emission' or 'meteorology'."
         )
+    unsupported = non_default_options(
+        cfg,
+        (
+            "stratify_by",
+            "conditional_k",
+            "conditional_on",
+            "resample_df",
+            "resample_pools",
+            "return_uncertainty",
+            "scale",
+            "log_transform",
+            "normalise_n_strata",
+            "normalise_n_anchors",
+            "sampling",
+        ),
+    )
+    if cfg.normalise_method not in ("auto", "exact"):
+        unsupported.append("normalise_method")
+    if unsupported:
+        raise ConfigError(f"World-model decomposition does not support {unsupported}.")
     attr_opts = (cfg.groups, cfg.attribution, cfg.n_permutations)
     if cfg.method == "meteorology":
         _attribution_method(cfg)
@@ -53,153 +72,52 @@ def _decompose_world_model(
         )
 
     df_s = _ensure_datetime_frame(df)
-    if isinstance(model, SeparableWorldModel):
-        wm = model
-    else:
-        target_col = cfg.target if cfg.target in df_s.columns else "value"
-        met_cols = [
-            c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns
-        ]
-        wm = fit_world_model(
+    wm = model
+    if wm is None:
+        wm = engine.fit(
             df_s,
-            target_cols=[target_col],
-            met_cols=met_cols,
-            config=WorldModelConfig(**(cfg.model_config or {}), seed=int(cfg.seed)),
-        )
-    if len(wm._species) != 1:
-        raise ConfigError(
-            f"`decompose` needs a world model of one species; this one has {wm._species}."
+            cfg.target,
+            covariates=cfg.covariates or [],
+            model_config=cfg.model_config,
+            seed=int(cfg.seed),
+        ).model
+
+    def attribute(
+        ranked: list[str], value_of: Callable[[list[str]], np.ndarray]
+    ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+        players, how = _attribution_plan(ranked, cfg, default_order=list)
+        return _attribute(
+            players,
+            value_of,
+            method=how,
+            n_permutations=cfg.n_permutations,
+            seed=cfg.seed,
+            verbose=cfg.verbose,
         )
 
-    paired = wm.normalise(df_s, paired=True, method="exact")
-    result = pd.DataFrame({"observed": paired.df["observed"].to_numpy(float)}, index=df_s.index)
-    emi_total = paired.df["paired"].to_numpy(dtype=float)
-    X_met, X_met_raw = wm._build_met_features(df_s, fit_state=False)
-    base, met = wm._predict_latent_components(
-        wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw
+    return engine_operation(engine, "decompose")(
+        EngineFit(df_s, wm),
+        method=cfg.method,
+        require_terms=any(o is not None for o in (*attr_opts, cfg.variable_order)),
+        attribute=attribute,
+        log=log,
+        include_diagnostics=cfg.include_diagnostics,
     )
-    # Hours with missing met carry no weather effect: out of the pools, NaN in the split.
-    no_met = ~wm._met_observed(df_s)
-    met[no_met] = np.nan
-    # Under a seasonal met response the record's weather is integrated at each
-    # row's own phase, so the pools below become functions of the phase.
-    season = bool(getattr(wm, "_season_on", False))
-    phase = wm._frame_phase(df_s) if season else None
-    if season:
-        met_parts = wm._met_effect_parts(
-            wm._build_met_features(df_s, fit_state=False, base_only=True)[0]
-        )
-        for part in met_parts:
-            part[no_met] = np.nan
-
-    def _pool(
-        fixed: np.ndarray, parts: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
-    ) -> Any:
-        """The pool ``met + fixed``, or its phase-dependent form under a seasonal response."""
-        if not season:
-            return met + fixed if parts is None else fixed
-        use = met_parts if parts is None else parts
-        return lambda tau, f=fixed, u=use: wm._at_phase(u, tau) + f
-
-    if cfg.method == "emission":
-        calendar_only = paired.df["normalised"].to_numpy(dtype=float)
-        terms = wm._calendar_terms(df_s)
-        span_days = float((wm._cal_basis or {}).get("span_days", np.inf))
-        if "day_julian" in terms and span_days < 360.0:
-            log.warning(
-                "The model was fitted on %.0f days: below a year its trend (date_unix) and annual cycle (day_julian) cannot be told apart, so read their sum.",
-                span_days,
-            )
-        names = list(terms)
-        free = sum((terms[n] for n in names), np.zeros_like(met))
-        emi_base = float(np.nanmean(wm._quadrature_mean(base - free, _pool(free), phase=phase)))
-        previous: float | np.ndarray = emi_base
-        for i, name in enumerate(names):
-            free = sum((terms[n] for n in names[i + 1 :]), np.zeros_like(met))
-            current = (
-                calendar_only
-                if i == len(names) - 1
-                else wm._quadrature_mean(base - free, _pool(free), phase=phase)
-            )
-            result[name], previous = current - previous, current
-        result["emi_total"], result["emi_noise"], result["emi_base"] = (
-            emi_total,
-            emi_total - calendar_only,
-            emi_base,
-        )
-    else:
-        met_terms = wm._met_terms(df_s)
-        term_parts = wm._met_term_parts(df_s) if season else None
-        if met_terms is None:
-            if any(o is not None for o in (*attr_opts, cfg.variable_order)):
-                raise ConfigError(
-                    "This world model's meteorological term is not a sum over single variables, so it cannot be attributed to them."
-                )
-            log.warning(
-                "This world model's meteorological term is not a sum over single variables; only the weather's total is reported."
-            )
-            met_terms = {}
-        for part in (*met_terms.values(), *(a for ps in (term_parts or {}).values() for a in ps)):
-            part[no_met] = np.nan
-        contributions: dict[str, np.ndarray] = {}
-        if met_terms:
-            ranked = sorted(met_terms, key=lambda c: -float(np.nanstd(met_terms[c])))
-            players, how = _attribution_plan(ranked, cfg, default_order=list)
-            observed = paired.df[["observed"]].to_numpy(dtype=float)
-            latent = np.full_like(base, np.nan)
-            finite = np.isfinite(observed[:, 0])
-            latent[finite] = wm.encode(observed[finite])
-            anchor = base + (latent - (base + met))
-            carried = np.where(finite, np.nan_to_num(wm.shortfall(observed)[:, 0], nan=0.0), np.nan)
-            clamp_nonneg = wm._has_bg() or bool(getattr(wm, "_nonneg_targets", True))
-
-            def _with_shortfall(q_mean: np.ndarray) -> np.ndarray:
-                vals = q_mean + carried
-                if clamp_nonneg:
-                    vals = np.where(np.isnan(vals), np.nan, np.maximum(0.0, vals))
-                return vals
-
-            def value_of(resample: list[str]) -> np.ndarray:
-                if len(resample) == len(met_terms):
-                    return emi_total
-                pool = sum((met_terms[c] for c in resample), np.zeros_like(met))
-                if not season or term_parts is None:
-                    return _with_shortfall(wm._quadrature_mean(anchor + (met - pool), pool))
-                pa, pb, pc = (
-                    np.sum([term_parts[c][k] for c in resample], axis=0) for k in range(3)
-                )
-                return _with_shortfall(
-                    wm._quadrature_mean(
-                        anchor + (met - pool), _pool(np.zeros_like(met), (pa, pb, pc)), phase=phase
-                    )
-                )
-
-            emi_total, contributions = _attribute(
-                players,
-                value_of,
-                method=how,
-                n_permutations=cfg.n_permutations,
-                seed=cfg.seed,
-                verbose=cfg.verbose,
-            )
-        result = _met_result(result, emi_total, contributions)
-
-    result.attrs["method"] = "world_model_exact"
-    result.attrs["separability_gain"] = paired.separability_gain
-    return result
 
 
 def _open_decomposition(
     columns: Iterable[str], model: object | None, cfg: DecomposeConfig
-) -> tuple[ChronosRunner, str]:
+) -> tuple[Any, str]:
     """Check the options of a Chronos decomposition and load its model.
 
     Returns the runner and the ICN estimate to attribute, ``"level"`` or ``"paired"``.
     """
-    from ..foundation import ChronosEstimator, ChronosRunner, resolve_chronos_run_spec
+    engine = resolve_engine("icn")
 
     present = set(columns)
-    met = [c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in present]
+    met = [c for c in (cfg.covariates or []) if not _is_time_feature(c)]
+    if missing := [c for c in met if c not in present]:
+        raise ConfigError(f"Missing Chronos meteorological predictors: {missing}.")
     if not met:
         raise ConfigError(
             "the chronos backend needs meteorological covariates to decompose: pass covariates, excluding time variables"
@@ -208,7 +126,7 @@ def _open_decomposition(
     estimate = str(options.pop("estimate", None) or "level").strip().lower()
     if estimate not in ("level", "paired"):
         raise ConfigError(f"`estimate` must be 'level' or 'paired', got {estimate!r}.")
-    spec, runtime = resolve_chronos_run_spec(
+    spec, runtime = engine_operation(engine, "resolve_spec")(
         default_method="deweather",
         model_config=options,
         covariates=met,
@@ -216,14 +134,23 @@ def _open_decomposition(
         n_samples=cfg.n_samples,
         seed=cfg.seed,
         resample_df=cfg.resample_df,
-        estimator=model if isinstance(model, ChronosEstimator) else None,
+        estimator=model,
     )
     if estimate == "paired" and spec.method != "icn":
         raise ConfigError("estimate='paired' requires method='icn', not method='deweather'.")
     names = ["resample_pools", "conditional_on", "stratify_by", "conditional_k"]
     if spec.method != "icn":
         names.insert(0, "resample_df")
-    refused = [n for n in names if getattr(cfg, n) is not None]
+    names.extend(
+        (
+            "log_transform",
+            "normalise_method",
+            "normalise_n_strata",
+            "normalise_n_anchors",
+            "sampling",
+        )
+    )
+    refused = non_default_options(cfg, names)
     if cfg.return_uncertainty:
         refused.append("return_uncertainty")
     if cfg.scale != "additive":
@@ -233,13 +160,13 @@ def _open_decomposition(
     if refused:
         raise ConfigError(f"{', '.join(refused)} not available on the chronos backend.")
     _attribution_method(cfg)
-    return ChronosRunner.open(spec, runtime), estimate
+    return engine_operation(engine, "open_runner")(spec, runtime), estimate
 
 
 def _decom_met_zero_shot(
     df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
 ) -> pd.DataFrame:
-    from ..foundation import to_indexed_frame
+    to_indexed_frame = engine_operation(resolve_engine("icn"), "indexed_frame")
 
     if cfg.target is None:
         raise DataError("`target` must be provided.")
@@ -254,7 +181,7 @@ def _decom_met_zero_shot(
     runner, estimate = _open_decomposition(work.columns, model, cfg)
     est, spec = runner.estimator, runner.spec
     indexed = to_indexed_frame(work)
-    est._check_index(indexed.index)
+    engine_operation(resolve_engine("icn"), "validate_index")(est, indexed.index)
 
     players, method = _attribution_plan(
         list(spec.met_features),
@@ -289,60 +216,15 @@ def _decom_met_zero_shot(
 def _rank_by_sensitivity(
     est: Any, indexed: pd.DataFrame, met: list[str], cfg: DecomposeConfig
 ) -> list[str]:
-    log = sys.modules["normet.analysis.decomposition"].log
-    horizon, n_ctx = est.prediction_length, est.context_length
-    if len(indexed) <= n_ctx + horizon:
-        log.warning(
-            "only %d rows: need more than %d to rank features by covariate sensitivity; given covariate order is kept.",
-            len(indexed),
-            n_ctx + horizon,
-        )
-        return met
-    target = indexed["value"].to_numpy(dtype=float)
-    valid_anchors = [
-        indexed.index[i]
-        for i in range(n_ctx, len(indexed) - horizon + 1)
-        if est._context_coverage(target[i - n_ctx : i]) >= est.min_context_coverage
-    ]
-    if not valid_anchors:
-        log.warning(
-            "no %d-h context has %.0f%% observed to rank features by sensitivity; given covariate order is kept.",
-            n_ctx,
-            100 * est.min_context_coverage,
-        )
-        return met
-    k_anc = max(1, int(cfg.n_sensitivity_anchors))
-    anchors = (
-        [valid_anchors[-1]]
-        if k_anc == 1 or len(valid_anchors) == 1
-        else [
-            valid_anchors[int(i)]
-            for i in np.linspace(
-                0, len(valid_anchors) - 1, min(k_anc, len(valid_anchors)), dtype=int
-            )
-        ]
+    return engine_operation(resolve_engine("icn"), "rank_by_sensitivity")(
+        est,
+        indexed,
+        met,
+        n_anchors=cfg.n_sensitivity_anchors,
+        seed=cfg.seed,
+        ascending=cfg.importance_ascending,
+        log=sys.modules["normet.analysis.decomposition"].log,
     )
-    scores = {
-        feat: float(
-            np.mean(
-                [
-                    float(
-                        est.covariate_sensitivity(
-                            indexed,
-                            "value",
-                            anchor=a,
-                            horizon=horizon,
-                            met_features=[feat],
-                            random_state=cfg.seed,
-                        )["mean_abs_shift"]
-                    )
-                    for a in anchors
-                ]
-            )
-        )
-        for feat in met
-    }
-    return sorted(met, key=lambda f: scores[f], reverse=not cfg.importance_ascending)
 
 
 def _build_fused_coalition_evaluator(

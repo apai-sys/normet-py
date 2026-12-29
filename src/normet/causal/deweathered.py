@@ -11,15 +11,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..analysis.normalise import (
-    _CROSSFIT_DEFAULT_EMBARGO,
-    _is_time_feature,
-    crossfit_normalise,
-    dml_normalise,
-    normalise,
-)
+from ..core.constants import _CROSSFIT_DEFAULT_EMBARGO
+from ..core.engine import EngineFit
 from ..core.exceptions import ConfigError, DataError
-from ..model.train import build_model
+from ..core.met_coords import _is_time_feature
+from ..model.engines import fit_regression as build_model
+from ..model.engines import run_scalar, scalar_engine
 from ..utils._config import DEFAULT_SEED
 from ._common import (
     _att_noise_variance,
@@ -242,6 +239,18 @@ def deweathered_scm(
         else [c for c in cov_list if not _is_time_feature(c)]
     )
 
+    engine = scalar_engine(
+        "standard" if deweather_method == "exact" else deweather_method, ml_backend
+    )
+    if engine.name != "tree" and fit_period == "pre_cutoff":
+        raise ConfigError(f"{engine.name} does not support fit_period='pre_cutoff'.")
+    if engine.name not in ("tree", "dml", "world_model") or (
+        deweather_method == "exact" and engine.name != "tree"
+    ):
+        raise ConfigError(
+            f"{engine.name} is incompatible with deweather_method={deweather_method!r}."
+        )
+
     dew_frames, diag_rows, se_by_unit, raw_by_unit = [], [], {}, {}
     for u_idx, unit in enumerate([treated_key, *donor_pool]):
         df_u = work[work[unit_col] == unit].copy()
@@ -249,42 +258,33 @@ def deweathered_scm(
             df_u = df_u.rename(columns={date_col: "date"})
         u_seed = int(seed) + 31 * u_idx
 
-        if deweather_method == "world_model" or str(ml_backend).lower() == "world_model":
-            from ..analysis.normalise import _world_model_met_cols
-            from ..world_model.latent_wm import WorldModelConfig, fit_world_model
-
-            if variables_resample is not None:
-                _world_model_met_cols(df_u, cov_list, variables_resample)
-            wm_kwargs = {**dict(model_config or {})}
-            wm_kwargs.setdefault("seed", u_seed)
-            res_u = (
-                fit_world_model(df_u, [outcome_col], res_list, config=WorldModelConfig(**wm_kwargs))
-                .normalise(df_u, paired=bool(use_paired), method="auto")
-                .to_normet_frame(outcome_col)
-            )
-        elif deweather_method in ("dml", "crossfit"):
-            shared_kw: dict[str, Any] = {
-                "target": outcome_col,
-                "covariates": cov_list,
-                "variables_resample": res_list,
-                "backend": ml_backend,
-                "model_config": model_config,
+        if engine.name != "tree":
+            folds: dict[str, Any] = {
                 "n_splits": n_splits,
                 "embargo": embargo,
-                "paired": "log_ratio" if log_transform else "additive",
-                "n_samples": n_samples,
-                "log_transform": log_transform,
-                "return_mc_se": True,
                 "sampling": "balanced",
-                "seed": u_seed,
-                "n_cores": n_cores,
-                "verbose": verbose,
+                "return_mc_se": True,
             }
-            res_u = (
-                dml_normalise(df_u, cutoff_days=cutoff_days, compute_oof_metrics=False, **shared_kw)
-                if deweather_method == "dml"
-                else crossfit_normalise(df_u, **shared_kw)
-            ).normalised
+            if deweather_method == "dml":
+                folds.update(cutoff_days=cutoff_days, compute_oof_metrics=False)
+            res_u = run_scalar(
+                engine,
+                df_u,
+                outcome_col,
+                covariates=cov_list,
+                variables_resample=res_list,
+                backend=ml_backend,
+                model_config=model_config,
+                seed=u_seed,
+                n_samples=n_samples,
+                paired=use_paired
+                if engine.name == "world_model"
+                else ("log_ratio" if log_transform else "additive"),
+                log_transform=log_transform,
+                n_cores=n_cores,
+                verbose=verbose,
+                folds=folds,
+            ).df
         else:
             is_exact = deweather_method == "exact"
             if fit_period == "pre_cutoff":
@@ -348,9 +348,8 @@ def deweathered_scm(
                 if is_exact
                 else {"return_mc_se": True, "sampling": "balanced", "n_samples": n_samples}
             )
-            res_u = normalise(
-                df_prep,
-                mdl,
+            res_u = engine.intervene(
+                EngineFit(df_prep, mdl),
                 covariates=cov_list,
                 variables_resample=res_list,
                 resample_df=pool_u,
@@ -360,10 +359,10 @@ def deweathered_scm(
                 verbose=verbose,
                 log_transform=bool(log_transform),
                 **norm_kw,
-            )
+            ).df
 
         est_vals = pd.to_numeric(
-            res_u["paired" if (use_paired and "paired" in res_u.columns) else "normalised"],
+            res_u["paired" if use_paired else "normalised"],
             errors="coerce",
         )
         obs_vals = pd.to_numeric(res_u["observed"], errors="coerce")

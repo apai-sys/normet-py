@@ -10,6 +10,9 @@ import numpy as np
 import pandas as pd
 
 from ..backends import backend_registry
+from ..core.engine import engine_operation
+from ..core.exceptions import ConfigError
+from ..model.engines import engine_for
 from ..model.predict import ml_predict
 from ..utils._config import resolve_workers
 from ..utils.features import extract_features
@@ -146,11 +149,9 @@ def _wm_setup(
     df_s = _ensure_datetime_frame(_training_rows(df, training_only))
     all_met = [c for c in model._met_cols if c in df_s.columns]
     vars_eval = all_met if var_list is None else [v for v in var_list if v in all_met]
-    sp_idx = (
-        list(model._species).index(target)
-        if (target is not None and target in model._species)
-        else 0
-    )
+    if target is not None and target not in model._species:
+        raise ConfigError(f"Unknown target {target!r}. Fitted species: {model._species}.")
+    sp_idx = list(model._species).index(target) if target is not None else 0
     if not vars_eval or df_s.empty:
         return df_s, all_met, [], sp_idx, np.empty((0, 0)), np.empty((0, 0))
     # The design fills a missing met value with a constant; such rows are no weather to average over.
@@ -312,9 +313,14 @@ def pdp(
     grid_points = int(gp_obj)
     quantile_range = _validate_quantile_range(quantile_range)
 
-    from ..world_model.latent_wm import SeparableWorldModel
-
-    if isinstance(model, SeparableWorldModel):
+    engine = engine_for(model=model)
+    if engine.name != "tree" and (
+        log_transform or back_transform != "geometric" or smearing_factor != 1.0
+    ):
+        raise ConfigError(f"{engine.name} uses the native concentration scale.")
+    if engine.name != "icn" and (n_anchors != 8 or horizon is not None):
+        raise ConfigError(f"{engine.name} PDP does not support n_anchors or horizon.")
+    if engine.name == "world_model":
         return _wm_pdp(
             df,
             model,
@@ -326,32 +332,16 @@ def pdp(
             verbose=verbose,
         )
 
-    model_type = getattr(model, "backend", None)
-    if not model_type or not backend_registry.has(model_type):
-        from ..foundation.estimator import ChronosEstimator, to_indexed_frame
-        from ..foundation.operators import chronos_pdp
-
-        if isinstance(model, ChronosEstimator):
-            work = df if isinstance(df.index, pd.DatetimeIndex) else to_indexed_frame(df)
-            target_col = (
-                target or model.target_col or ("value" if "value" in work.columns else None)
-            )
-            if target_col is None or target_col not in work.columns:
-                raise ValueError(
-                    "Cannot infer target column for ChronosEstimator PDP; pass `target=`."
-                )
-            return chronos_pdp(
-                model,
-                work,
-                target_col,
-                var_list=var_list,
-                grid_points=grid_points,
-                quantile_range=quantile_range,
-                n_anchors=n_anchors,
-                horizon=horizon,
-            )
-        raise TypeError(
-            f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}"
+    if engine.name != "tree":
+        return engine_operation(engine, "pdp")(
+            df,
+            model,
+            target=target,
+            var_list=var_list,
+            grid_points=grid_points,
+            quantile_range=quantile_range,
+            n_anchors=n_anchors,
+            horizon=horizon,
         )
 
     sf = _validate_back_transform(back_transform, smearing_factor)
@@ -474,9 +464,12 @@ def ale(
     n_bins_int = int(nb_obj)
     q_lo, q_hi = _validate_quantile_range(quantile_range)
 
-    from ..world_model.latent_wm import SeparableWorldModel
-
-    if isinstance(model, SeparableWorldModel):
+    engine = engine_for(model=model)
+    if engine.name != "tree" and (
+        log_transform or back_transform != "geometric" or smearing_factor != 1.0
+    ):
+        raise ConfigError(f"{engine.name} uses the native concentration scale.")
+    if engine.name == "world_model":
         return _wm_ale(
             df,
             model,
@@ -488,6 +481,8 @@ def ale(
             verbose=verbose,
         )
 
+    if engine.name != "tree":
+        raise ConfigError(f"{engine.name} does not support ALE.")
     X_df, vars_for_ale = _resolve_model_and_data(df, model, var_list, training_only, verbose)
     n_cores_eff = resolve_workers(n_cores)
 

@@ -92,9 +92,9 @@ def bayesian_scm(
         donors=donors,
     )
     if cutoff_date is None:
-        from ..analysis.events import detect_events
+        from ..core import _hooks
 
-        events = detect_events(panel[treated_unit], method="iqr", k=3.0)
+        events = _hooks.detect_events(panel[treated_unit], method="iqr", k=3.0)
         if events.empty:
             raise ValueError(
                 "No `cutoff_date` provided, and no anomalies detected in the treated unit outcome series."

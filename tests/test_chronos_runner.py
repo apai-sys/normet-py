@@ -96,9 +96,9 @@ def test_multisite_refuses_dml_as_do_all_does() -> None:
 
 def test_multisite_names_an_unknown_option_as_do_all_does() -> None:
     options = {**_options("icn"), "imputee": "none"}
-    with pytest.warns(UserWarning, match="imputee"):
+    with pytest.raises(ConfigError, match="imputee"):
         nm.do_all(_record(), "value", **options)
-    with pytest.warns(UserWarning, match="imputee"):
+    with pytest.raises(ConfigError, match="imputee"):
         nm.do_all_multisite(_sites(), "site", "value", **options)
 
 

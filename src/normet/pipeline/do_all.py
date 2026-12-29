@@ -15,24 +15,26 @@ import pandas as pd
 from ..analysis.normalise import (
     _CROSSFIT_DEFAULT_EMBARGO,
     CrossFitNormaliseResult,
+    DMLNormaliseResult,
     NormaliseConfig,
     _back_transform_values,
     _fold_stat_row,
     _validate_world_options,
     _world_frame,
     _world_model_met_cols,
-    crossfit_normalise,
-    dml_normalise,
     normalise,
 )
+from ..core.engine import check_options, engine_operation, resolve_engine
 from ..core.exceptions import ConfigError, DataError
+from ..core.time_align import _ensure_datetime_frame
 from ..foundation.estimator import (
     CHRONOS_BACKEND,
     CHRONOS_BACKEND_ALIASES,
     is_chronos_backend,
-    resolve_n_samples,
 )
-from ..model.train import build_model, train_model
+from ..model.engines import engine_for, non_default_options, resolve_n_samples, run_folds
+from ..model.engines import fit_regression as build_model
+from ..model.train import train_model
 from ..utils._config import resolve_config
 from ..utils.logging import _progress_str, get_logger
 from ..utils.metrics import modStats
@@ -44,11 +46,10 @@ from ..utils.prepare import (
     prepare_data,
     split_into_sets,
 )
-from ..world_model._common import _ensure_datetime_frame
-from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
 
 if TYPE_CHECKING:
     from ..foundation import ChronosRunner, ChronosRunSpec
+    from ..world_model.latent_wm import SeparableWorldModel
 
 log = get_logger(__name__)
 
@@ -144,6 +145,40 @@ def _validate_engine_options(cfg: SingleConfig) -> None:
         raise ConfigError(
             f"`normalise_method` must be 'standard' or 'dml', got {cfg.normalise_method!r}."
         )
+    engine = engine_for(cfg.backend)
+    blocked: list[str] = []
+    if engine.name == "icn":
+        blocked.extend(
+            (
+                "cross_fit",
+                "aggregate",
+                "conditional_k",
+                "stratify_by",
+                "conditional_on",
+                "resample_pools",
+                "return_mc_se",
+                "sampling",
+                "block_hours",
+                "block_mode",
+                "control_variates",
+                "method",
+                "n_strata",
+                "n_anchors",
+                "back_transform",
+                "smearing_factor",
+                "paired_floor",
+            )
+        )
+    else:
+        blocked.append("chronos_mode")
+    if cfg.normalise_method != "dml":
+        blocked.extend(("dml_cutoff_days", "dml_n_harmonics"))
+    if engine.name == "tree" and (cfg.cross_fit or cfg.normalise_method == "dml"):
+        blocked.extend(("smearing_factor", "aggregate"))
+    if refused := non_default_options(cfg, blocked):
+        raise ConfigError(
+            f"{engine.name} does not support {', '.join(refused)} for this configuration."
+        )
     if cfg.block_mode not in ("independent", "markov"):
         raise ConfigError(
             f"`block_mode` must be 'independent' or 'markov', got {cfg.block_mode!r}."
@@ -213,6 +248,7 @@ def _icn_result_to_do_all_frame(
     icn_res: Any,
     *,
     indexed: pd.DataFrame,
+    paired: bool = True,
 ) -> pd.DataFrame:
     """Build the unified do_all output frame: level, paired, factual, spreads and quantiles."""
     idx = pd.Index(icn_res.level.index, name="date")
@@ -250,14 +286,18 @@ def _icn_result_to_do_all_frame(
                 out[f"{prefix}{col}"] = (
                     q_src[col].reindex(icn_res.level.index).to_numpy(dtype=float)
                 )
+    if not paired:
+        out = out.drop(
+            columns=[c for c in out if str(c) == "paired" or str(c).startswith("paired_")]
+        )
     return out
 
 
 def _resolve_chronos(cfg: SingleConfig) -> tuple[ChronosRunSpec, dict[str, Any]]:
     """What the Chronos options of *cfg* ask for."""
-    from ..foundation import resolve_chronos_run_spec
+    resolve_chronos_run_spec = engine_operation(engine_for(cfg.backend), "resolve_spec")
 
-    return resolve_chronos_run_spec(
+    spec, runtime = resolve_chronos_run_spec(
         chronos_mode=cfg.chronos_mode,
         default_method="deweather",
         model_config=cfg.model_config,
@@ -270,13 +310,20 @@ def _resolve_chronos(cfg: SingleConfig) -> tuple[ChronosRunSpec, dict[str, Any]]
         default_quantiles=(0.1, 0.5, 0.9),
         resample_df=cfg.resample_df,
     )
+    if cfg.paired is not None and (
+        not isinstance(cfg.paired, bool) or (cfg.paired and spec.method != "icn")
+    ):
+        raise ConfigError(
+            "Chronos paired=True requires ICN. Set paired_mode through the ICN design."
+        )
+    return spec, runtime
 
 
 def _prepare_chronos(
     df: pd.DataFrame, cfg: SingleConfig, spec: ChronosRunSpec
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """One site's prepared frame, and the hourly frame the model reads."""
-    from ..foundation import to_indexed_frame
+    to_indexed_frame = engine_operation(engine_for(cfg.backend), "indexed_frame")
 
     df_prep = prepare_data(
         df,
@@ -305,11 +352,11 @@ def _do_all_zero_shot(
     df: pd.DataFrame, cfg: SingleConfig
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     """Chronos branch of :func:`do_all`."""
-    from ..foundation import ChronosRunner
+    engine = engine_for(cfg.backend)
 
     spec, runtime = _resolve_chronos(cfg)
     df_prep, indexed = _prepare_chronos(df, cfg, spec)  # before the model: bad data fails fast
-    runner = ChronosRunner.open(spec, runtime)
+    runner = engine_operation(engine, "open_runner")(spec, runtime)
     runner.estimator._check_index(indexed.index)
     log.info(
         "Chronos ready on %s | context=%d | horizon=%d",
@@ -320,7 +367,7 @@ def _do_all_zero_shot(
     if runner.spec.method == "icn":
         frame = runner.icn_frame(indexed)
         res = runner.icn(frame, "value")
-        out = _icn_result_to_do_all_frame(res, indexed=frame)
+        out = _icn_result_to_do_all_frame(res, indexed=frame, paired=cfg.paired is not False)
         out.attrs["icn_diagnostics"] = res.diagnostics
         out.attrs["chronos_run_spec"] = runner.manifest(
             cfg.target_cols[0], diagnostics=res.diagnostics
@@ -341,6 +388,18 @@ def _do_all_zero_shot(
         int(out.attrs.get("seeded_rows", 0)),
     )
     return out, runner.estimator, df_prep
+
+
+def dml_normalise(df: pd.DataFrame, target: str = "value", **options: Any) -> DMLNormaliseResult:
+    """Run the registered DML adapter and retain its native fold diagnostics."""
+    return run_folds("dml", df, target=target, **options)
+
+
+def crossfit_normalise(
+    df: pd.DataFrame, target: str = "value", **options: Any
+) -> CrossFitNormaliseResult:
+    """Run cross-fitting without the Robinson partialling step."""
+    return run_folds("crossfit", df, target=target, **options)
 
 
 def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, object, pd.DataFrame]:
@@ -370,14 +429,11 @@ def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
 def _fit_world_model(
     df: pd.DataFrame, targets: list[str], met_cols: list[str], cfg: SingleConfig
 ) -> SeparableWorldModel:
-    settings = dict(cfg.model_config or {})
-    unknown = sorted(set(settings) - {f.name for f in fields(WorldModelConfig)})
-    if unknown:
-        raise ConfigError(
-            f"`model_config` has no world-model setting named {unknown}; it takes {sorted(f.name for f in fields(WorldModelConfig))}."
-        )
-    settings.setdefault("seed", int(cfg.seed))
-    return fit_world_model(df, targets, met_cols, config=WorldModelConfig(**settings))
+    return (
+        resolve_engine("world_model")
+        .fit(df, targets, covariates=met_cols, model_config=cfg.model_config, seed=int(cfg.seed))
+        .model
+    )
 
 
 def _world_options(cfg: SingleConfig) -> NormaliseConfig:
@@ -596,10 +652,11 @@ def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -
 
 def _resolve_do_all_config(config: SingleConfig | None = None, **kwargs: Any) -> SingleConfig:
     """The options of one :func:`do_all` run, checked against each other."""
+    check_options("do_all", kwargs, SingleConfig)
     _cfg = _resolve_single_config(config, **kwargs)
     if _cfg.target is None:
         raise ValueError("`target` must be provided either directly or via config.")
-    if len(_cfg.target_cols) > 1 and str(_cfg.backend).lower() != "world_model":
+    if len(_cfg.target_cols) > 1 and engine_for(_cfg.backend).name != "world_model":
         raise ConfigError(
             f"Several targets ({_cfg.target_cols}) need backend='world_model', which fits "
             f"one joint model over them; backend={_cfg.backend!r} trains on one column."
@@ -610,7 +667,7 @@ def _resolve_do_all_config(config: SingleConfig | None = None, **kwargs: Any) ->
         raise ConfigError(
             "`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False."
         )
-    if is_chronos_backend(_cfg.backend) and _cfg.normalise_method != "standard":
+    if engine_for(_cfg.backend).name == "icn" and _cfg.normalise_method != "standard":
         raise ConfigError(
             "`normalise_method` selects an AutoML de-weathering engine; the Chronos backend has its own (chronos_mode/ICN)."
         )
@@ -686,11 +743,12 @@ def do_all(
         _cfg.target,
         _cfg.n_samples,
     )
-    if is_chronos_backend(_cfg.backend):
+    engine = engine_for(_cfg.backend)
+    if engine.name == "icn":
         return _do_all_zero_shot(df, _cfg)
     if _cfg.covariates is None:
         raise ValueError("covariates must be provided")
-    if str(_cfg.backend).lower() == "world_model":
+    if engine.name == "world_model":
         if _cfg.normalise_method == "dml":
             raise ConfigError(
                 "`normalise_method='dml'` trains its own regression backend; backend='world_model' normalises with the world model itself."
@@ -703,6 +761,8 @@ def do_all(
             or (not _cfg.cross_fit and _cfg.embargo not in (None, 0))
         )
         return _world_pipeline(df, _cfg, split_requested=split_requested)
+    if engine.name != "tree":
+        raise ConfigError(f"Unsupported regression backend {_cfg.backend!r} for do_all.")
     if _cfg.normalise_method == "dml":
         return _do_all_dml(df, _cfg)
     if _cfg.cross_fit:
@@ -805,6 +865,7 @@ def do_all_unc(
         raise ValueError("`target` must be provided either directly or via config.")
     loc = locals()
     overrides = {f.name: loc[f.name] for f in fields(UncConfig) if f.name in loc}
+    check_options("do_all_unc", kwargs, UncConfig)
     _cfg = _resolve_unc_config(config=config or UncConfig(), **overrides, **kwargs)
 
     weighted_method = (weighted_method or "r2").lower()
@@ -819,8 +880,7 @@ def do_all_unc(
             and len(_cfg.target_cols) == 1
             and not _cfg.cross_fit
             and _cfg.normalise_method == "standard"
-            and not is_chronos_backend(_cfg.backend)
-            and str(_cfg.backend).lower() != "world_model"
+            and engine_for(_cfg.backend).name == "tree"
         )
         unc_mode = "block_bootstrap" if can_bootstrap else "legacy"
     ci_mode = str(_cfg.ci_method or "student_t").lower()
@@ -850,7 +910,9 @@ def do_all_unc(
         nonlocal observed_ref
         if observed_ref is None:
             observed_ref = out_i["observed"].copy()
-        pick = series_col if series_col in out_i.columns else "normalised"
+        if series_col not in out_i.columns:
+            raise ConfigError(f"The selected engine did not produce {series_col}.")
+        pick = series_col
         series_list.append(out_i[[pick]].rename(columns={pick: f"normalised_{s_val}"}))
 
     def _append_cf_stats(cf_obj: CrossFitNormaliseResult, s_val: int) -> None:
@@ -861,6 +923,10 @@ def do_all_unc(
             stats_list.append(st)
 
     if unc_mode == "block_bootstrap":
+        if engine_for(_cfg.backend).name != "tree" or _cfg.cross_fit or len(_cfg.target_cols) > 1:
+            raise ConfigError(
+                "block_bootstrap requires a single fitted regression target without cross_fit."
+            )
         if not _cfg.covariates:
             raise ValueError("covariates must be provided for `unc_method='block_bootstrap'`.")
         df_base = prepare_data(
@@ -949,7 +1015,7 @@ def do_all_unc(
                 log.warning("Failed to compute OOB metrics for seed %d: %s", s, e)
 
     else:
-        is_chronos = is_chronos_backend(_cfg.backend)
+        is_chronos = engine_for(_cfg.backend).name == "icn"
         shared_chronos: object | None = None
         skip_single = {
             "return_quantiles",
@@ -959,7 +1025,7 @@ def do_all_unc(
             "model_config",
             "aggregate",
         }
-        if str(_cfg.backend).lower() == "world_model":
+        if engine_for(_cfg.backend).name == "world_model":
             if split_method is None and _cfg.split_method == "random":
                 skip_single.add("split_method")
             if train_fraction is None and _cfg.train_fraction == 0.75:
