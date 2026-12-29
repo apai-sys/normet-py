@@ -1,8 +1,8 @@
-"""Counterfactual adapter for the separable latent world model."""
+"""Counterfactual adapters for separable and sparse-shock world models."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields
 from logging import Logger
 from typing import Any
@@ -13,7 +13,7 @@ import pandas as pd
 from ..core.attribution import _met_result
 from ..core.engine import CounterfactualResult, EngineCapabilities, EngineFit, check_options
 from ..core.exceptions import ConfigError
-from ..core.met_coords import _check_world_model_selection, _world_model_met_cols
+from ..core.met_coords import _check_world_model_selection, _is_time_feature, _world_model_met_cols
 from ._common import (
     _build_calendar_basis,
     _build_met_design,
@@ -22,6 +22,7 @@ from ._common import (
     _standardize_apply,
 )
 from .latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
+from .shock_ssm import ShockSSMConfig, ShockSSMWorldModel
 
 
 class WorldModelEngine:
@@ -264,3 +265,85 @@ class WorldModelEngine:
         result.attrs["method"] = "world_model_exact"
         result.attrs["separability_gain"] = (paired.separability_audit or {})["gain"]
         return result
+
+
+class ShockSSMEngine:
+    """One fixed reference pool, integrated jointly over the weather columns."""
+
+    name = "shock_ssm"
+
+    def capabilities(self) -> EngineCapabilities:
+        return EngineCapabilities(
+            supports_exact_integration=True, supports_paired=True, supports_sparse_shocks=True
+        )
+
+    @staticmethod
+    def _selection(selection: Sequence[str] | None, weather: Sequence[str]) -> None:
+        if selection is not None and (
+            not isinstance(selection, Sequence)
+            or isinstance(selection, str)
+            or not all(isinstance(c, str) for c in selection)
+            or len(selection) != len(weather)
+            or set(selection) != set(weather)
+        ):
+            raise ConfigError("shock_ssm requires all weather variables_resample together.")
+
+    def fit(
+        self,
+        df: pd.DataFrame,
+        target: str | Sequence[str],
+        *,
+        covariates: Sequence[str],
+        **options: Any,
+    ) -> EngineFit:
+        check_options(self.name, options, ("model_config", "config", "seed", "variables_resample"))
+        if not isinstance(target, str):
+            raise ConfigError("shock_ssm requires a single target.")
+        if "config" in options:
+            if "model_config" in options or "seed" in options:
+                raise ConfigError("Pass config alone or use model_config and seed.")
+            config = options["config"]
+            if not isinstance(config, ShockSSMConfig):
+                raise ConfigError("Expected a ShockSSMConfig.")
+        else:
+            settings = options.get("model_config")
+            if settings is not None and (
+                not isinstance(settings, Mapping) or not all(isinstance(k, str) for k in settings)
+            ):
+                raise ConfigError("model_config must be a mapping.")
+            params = dict(settings or {})
+            check_options(self.name, params, ShockSSMConfig)
+            if "seed" in options:
+                if "seed" in params:
+                    raise ConfigError("Duplicate seed in model_config and fit.")
+                params["seed"] = options["seed"]
+            config = ShockSSMConfig(**params)
+        if not isinstance(covariates, Sequence) or isinstance(covariates, str):
+            raise ConfigError("Expected a sequence of predictor names.")
+        weather = tuple(c for c in covariates if not _is_time_feature(c))
+        self._selection(options.get("variables_resample"), weather)
+        model = ShockSSMWorldModel(config).fit(df, target, covariates)
+        return EngineFit(df, model, (target,))
+
+    def intervene(self, fit: EngineFit, **options: Any) -> CounterfactualResult:
+        check_options(
+            self.name, options, ("method", "paired", "variables_resample", "resample_df", "pool_df")
+        )
+        if options.pop("method", "auto") not in ("exact", "auto"):
+            raise ConfigError("shock_ssm supports only exact integration.")
+        if "resample_df" in options:
+            if "pool_df" in options:
+                raise ConfigError("Specify only one of resample_df and pool_df.")
+            options["pool_df"] = options.pop("resample_df")
+        model = fit.model
+        if not isinstance(model, ShockSSMWorldModel) or model._fit is None:
+            raise ConfigError("Expected a fitted ShockSSMWorldModel.")
+        if fit.species != (model._fit.target,):
+            raise ConfigError("EngineFit species must match the trained target.")
+        self._selection(options.pop("variables_resample", None), model._fit.met)
+        result = model.normalise(fit.df, **options)
+        return CounterfactualResult(
+            result.df,
+            fit.species,
+            metadata={**result.metadata, "events": result.events, "states": result.states},
+        )

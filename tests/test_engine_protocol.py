@@ -63,7 +63,7 @@ def test_lazy_builtins_in_fresh_interpreter() -> None:
             """
 import sys
 from normet.core.engine import list_engines, resolve_engine
-assert list_engines() == ("dml", "exogenous_iv", "icn", "tree", "world_model")
+assert list_engines() == ("dml", "exogenous_iv", "icn", "shock_ssm", "tree", "world_model")
 assert not any(m.endswith("._engine_adapter") for m in sys.modules)
 for name in list_engines():
     resolve_engine(name)

@@ -128,6 +128,12 @@ _PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
         "decompose_climate_penalty",
         "normalise_distributional_tails",
     ),
+    # PR-08
+    ".world_model.shock_ssm": (
+        "ShockSSMConfig",
+        "ShockSSMResult",
+        "ShockSSMWorldModel",
+    ),
 }
 
 # Second-tier, subpackage-level and experimental symbols, resolved lazily as
@@ -597,3 +603,13 @@ def _exogenous_iv_engine() -> _Engine:
 
 
 _register_engine("exogenous_iv", _exogenous_iv_engine)
+
+
+# PR-08
+def _shock_ssm_engine() -> _Engine:
+    from .world_model._engine_adapter import ShockSSMEngine
+
+    return ShockSSMEngine()
+
+
+_register_engine("shock_ssm", _shock_ssm_engine)
