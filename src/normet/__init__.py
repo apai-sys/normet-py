@@ -380,6 +380,13 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "normalise_exogenous_iv",
         "partial_identification_bounds",
     ),
+    # PR-10
+    ".eval.osse": (
+        "OSSEBundle",
+        "OSSEMetrics",
+        "evaluate_osse_counterfactual",
+        "benchmark_engines_matrix",
+    ),
 }
 
 _SUBPACKAGES: tuple[str, ...] = (
