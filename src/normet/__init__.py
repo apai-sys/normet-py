@@ -388,6 +388,13 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "build_exogenous_synoptic_schema",
     ),
     ".io.profilers": ("read_blh_profiler", "align_profiler_to_station"),
+    # PR-10
+    ".eval.osse": (
+        "OSSEBundle",
+        "OSSEMetrics",
+        "evaluate_osse_counterfactual",
+        "benchmark_engines_matrix",
+    ),
 }
 
 _SUBPACKAGES: tuple[str, ...] = (

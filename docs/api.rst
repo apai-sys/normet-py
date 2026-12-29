@@ -461,3 +461,119 @@ overpasses. Retain units and retrieval metadata alongside the data.
 For a profile cube use the constructor with a (time, site, level) array
 and record the ordered level heights separately. This adapter has no
 satellite Level 2 parser.
+
+.. # PR-10
+
+Mechanism benchmarks and paired CTM experiments
+-----------------------------------------------
+
+``make_synthetic_benchmark`` accepts four additional hourly experiments.
+Use ``null_control=True`` with the same seed for a no-policy twin.
+The event bounds are half-open and must fit within the record.
+
+* ``F7_aerosol_feedback`` solves for particle extinction, reduced surface
+  radiation, shallower mixing and increased concentration. The four
+  upstream drivers ``z500``, ``z850``, ``u500`` and ``ssrdc`` do not depend
+  on the emissions cut. The zero-feedback replay holds those drivers fixed.
+* ``F8_short_shock_1wk`` applies a 40% cut for 168 hours during low wind
+  and shallow mixing. The null preserves the stagnation.
+* ``F9_ozone_regime_flip`` uses a stylised EKMA response surface. Each
+  timestamp has a second, 10% NOx cut at fixed light and VOC. A positive
+  ozone response indicates titration or VOC limitation, a negative response
+  indicates NOx limitation. Use a full year to sample all seasons.
+* ``F10_multisite_advection`` transports a plume across six 60 km cells.
+  Only S0 cuts emissions. A matched no-cut run identifies the downwind
+  spillover. Boundary-layer height errors increase at night. Panel truth
+  uses a ``(date, site)`` index and the observations carry both keys.
+
+``truth.emission_true`` holds concentration under the fixed reference in
+``metadata["reference"]``. ``truth.emissions`` holds local source intensity.
+These synthetic experiments test mechanisms and cannot establish real-world
+causal identification.
+
+.. code-block:: python
+
+   import normet as nm
+
+   bench = nm.make_synthetic_benchmark("F7_aerosol_feedback", seed=12, n_days=30)
+   bundle = nm.OSSEBundle.from_benchmark(bench)
+   bundle.write("paired", format="csv")
+   paired = nm.OSSEBundle.read("paired")
+   scores = nm.benchmark_engines_matrix(
+       paired, ["world_model", "exogenous_iv"], threshold=45,
+       train_fraction=0.4, fit_options={"world_model": {"seed": 12}},
+   )
+   print(scores[["status", "n", "factual_r2", "cere", "shock_attenuation_bias_pct"]])
+
+For WRF-Chem, GEOS-Chem and CMAQ, export co-located station time series
+in consistent units. Select the grid cells and layers, convert the model
+clock to ISO timestamps, and specify the source fields. Call
+``OSSEBundle.from_ctm_exports(files, columns=columns, metadata=metadata)``
+with one entry per table in each mapping. ``files`` gives a CSV, Parquet
+or NetCDF path. ``columns`` maps standard names to the source variables.
+For example, ``columns["obs_factual"] = {"date": "Times", "site": "ID", "O3": "o3"}``
+selects the ozone series when ``metadata["target"]`` is ``"O3"``.
+WRF timestamps with an underscore between date and time are accepted.
+Each mapped NetCDF variable must span the selected time and station axes.
+
+For a bundle already exported with standard names, use ``OSSEBundle.read``.
+A directory contains ``metadata.json`` and six CSV or Parquet tables.
+Every table needs identical, unique ``date`` (or ``time``) and optional
+``site`` keys. Naive timestamps denote UTC. Record the model, units,
+reference meteorology and ``target`` name (default ``value``) in metadata.
+
+* ``obs_factual``, ``truth_fixed_met`` and ``truth_zero_feedback`` each
+  contain the target concentration. Optionally include ``baseline_true``
+  in the fixed run and clean ``factual_true`` in the feedback-off table.
+* ``truth_emissions`` contains source rates, optionally ``event_mask``
+  and ``regime_sign``. Use ``emissions`` for direct source comparisons.
+* ``met_reanalysis`` supplies the weather predictors. ``met_true`` stores
+  the corresponding simulator weather for diagnostics.
+
+Parquet needs a pandas Parquet engine. For a rectangular time-by-site
+export, ``bundle.write("paired.nc")`` and ``OSSEBundle.read("paired.nc")``
+use optional xarray. ``to_xarray`` and ``from_xarray`` use ``time`` and
+optional ``site`` dimensions, ``table__column`` variables and a JSON
+``metadata`` attribute.
+
+Scoring conventions
+~~~~~~~~~~~~~~~~~~~
+
+Pass an indexed prediction table or a ``CounterfactualResult`` to
+``evaluate_osse_counterfactual(bundle, result, col="normalised", threshold=45)``.
+``OSSEMetrics.n`` counts finite pairs with the fixed run. The optional
+scores use the matching finite pairs for their additional columns.
+Undefined scores carry a reason in ``unavailable``.
+
+* ``cere`` is the RMSE of the recovered fixed-weather concentration.
+  ``cere_pct`` divides it by mean absolute fixed-weather truth and multiplies
+  by 100. A direct ``emissions`` prediction yields a separate source-unit
+  ``emissions_rmse``.
+* ``shock_attenuation_bias_pct`` is 100 times one minus estimated over
+  true shock contrast. Take the event mean minus the preceding mean
+  (up to the event length), then average contrasts across sites. With a
+  predicted ``baseline``, use event means of the paired policy-minus-null
+  differences instead. Score disjoint events separately. Complete attenuation gives 100%, reversal exceeds 100%.
+* ``feedback_misattribution_error`` is the mean absolute error of
+  ``delta_feedback`` against factual minus feedback-off concentration.
+  Clean factual truth takes precedence over the noisy observations.
+* ``tail_p98_bias`` subtracts the fixed run's linearly interpolated P98
+  from the estimated P98 over paired samples. ``exceedance_day_bias``
+  subtracts the two counts of UTC site-days with daily mean strictly
+  above the supplied threshold. All exported rows for a day must be paired.
+* ``regime_flip_sign_accuracy`` is the fraction of nonzero true probe
+  signs recovered by the sign of predicted ``regime_delta``.
+* ``factual_r2`` compares the engine's ``factual`` predictions with factual
+  observations. It can be high even when the policy contrast is lost.
+
+The matrix resolves each requested registry name per site. Fit and
+intervention options are separate mappings keyed by those names. The
+clock sets the calibration prefix. Engines receive only the observed
+target and reanalysis, with calendar features for trees. Ordinary models
+fit on the prefix. ``crossfit`` scores only the last fold of each
+calibration-prefix plus test-block run. IV uses its expanding folds.
+Sparse shock engines get
+explicit training and testing labels for retrospective reconstruction.
+Compare ``n`` and check ``status``, ``reason`` and ``unavailable`` before
+comparing runs. Deferred DML lacks a frozen predictor for this split.
+Read factual scores from inverse smoothers as reconstruction accuracy.

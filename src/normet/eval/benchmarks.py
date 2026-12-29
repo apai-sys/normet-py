@@ -1,4 +1,4 @@
-"""Synthetic ground-truth benchmarks (F1-F6) for meteorological normalisation."""
+"""Synthetic ground-truth benchmarks (F1-F10) for meteorological normalisation."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.exceptions import ConfigError
+
 __all__ = [
     "SyntheticBenchmark",
     "make_synthetic_benchmark",
@@ -16,8 +18,15 @@ __all__ = [
     "evaluate_benchmark",
 ]
 
+_MECHANISMS = {
+    "F7_aerosol_feedback",
+    "F8_short_shock_1wk",
+    "F9_ozone_regime_flip",
+    "F10_multisite_advection",
+}
 _VALID_FAMILIES = frozenset(
     {
+        *_MECHANISMS,
         "F1_additive",
         "F2_multiplicative",
         "F3_titration",
@@ -189,6 +198,191 @@ def _inject_station_missingness(
     return out, mask
 
 
+def _aerosol_feedback(
+    met: dict[str, np.ndarray], dates: pd.DatetimeIndex, source: np.ndarray
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Solve a bounded radiation–mixing feedback at each step, upstream weather frozen."""
+    solar = np.maximum(0.0, np.sin(np.pi * (dates.hour.to_numpy() - 6) / 12))
+    season = 0.7 + 0.3 * np.sin(2 * np.pi * (dates.dayofyear.to_numpy() - 80) / 365.25)
+    sky = 650 * solar**1.3 * season
+    # These drivers are generated before closing the loop and never read C.
+    pressure = met["sp"] - 1013.25
+    met.update(
+        z500=5550 + 5 * pressure + 4 * met["t2m"],
+        z850=1450 + 8 * pressure,
+        u500=3 * met["ws"] + 0.1 * pressure,
+        ssrdc=sky,
+    )
+    light = np.minimum(sky, met["ssrd"])
+    height = met["blh"]
+
+    def concentration(ssrd: np.ndarray, blh: np.ndarray) -> np.ndarray:
+        return source * (1 + 320 / (blh + 120) - 320 / 670) * np.exp((180 - ssrd) / 1800)
+
+    zero = concentration(light, height)
+    c = zero
+    for _ in range(64):
+        extinction = c / (60 + c)
+        ssrd = light * (1 - 0.55 * extinction)
+        blh = height * (1 - 0.18 * extinction - 0.35 * (light - ssrd) / 650)
+        updated = concentration(ssrd, blh)
+        if np.allclose(updated, c, atol=1e-11, rtol=1e-13):
+            break
+        c = updated
+    else:
+        raise ArithmeticError("Aerosol feedback did not converge.")
+    met.update(ssrd=ssrd, blh=blh)
+    return updated, {
+        "ssrd_zero_feedback": light,
+        "blh_zero_feedback": height,
+        "zero_feedback": zero,
+        "feedback_true": updated - zero,
+    }
+
+
+def _ozone(nox: np.ndarray, voc: np.ndarray, light: np.ndarray) -> np.ndarray:
+    """Stylised EKMA surface with NOx inhibition and background ozone titration."""
+    production = 110 * light * voc / (voc + 18) * nox / (nox + 12 + nox**2 / voc)
+    return 42 + production - 26 * nox / (nox + 28) * (1 - 0.8 * light)
+
+
+def _advection(source: np.ndarray, u: np.ndarray, v: np.ndarray, blh: np.ndarray) -> np.ndarray:
+    """Hourly explicit upwind flux and five-point diffusion on a 2 x 3 open grid."""
+    # 60 km cells, horizontal eddy diffusivity 20,000 m²/s. Missing neighbours
+    # carry zero plume excess. Courant sum + 4*diffusion + loss stays below 1.
+    cx, cy = u * 0.06, v * 0.06
+    diffusion = 0.02
+    state = np.zeros((2, 3))
+    out = np.empty_like(source)
+    injection = 0.20 * source * (550 / blh[:, None]) ** 0.45
+    for i, (east, north) in enumerate(zip(cx, cy, strict=True)):
+        padded = np.pad(state, 1)
+        west_cell, east_cell = padded[1:3, :-2], padded[1:3, 2:]
+        south_cell, north_cell = padded[:-2, 1:4], padded[2:, 1:4]
+        state = (
+            (1 - 0.15 - east - abs(north) - 4 * diffusion) * state
+            + east * west_cell
+            + abs(north) * (south_cell if north > 0 else north_cell)
+            + diffusion * (west_cell + east_cell + south_cell + north_cell)
+            + injection[i].reshape(2, 3)
+        )
+        out[i] = state.ravel()
+    return out + 8
+
+
+def _panel(
+    df: pd.DataFrame,
+    baseline: np.ndarray,
+    multiplier: np.ndarray,
+    event: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Replay a local source cut and its matched null under two wind fields."""
+    n = len(df)
+    u = np.clip(df["ws"].to_numpy(), 1.5, 8)
+    v = 2 * np.sin(np.deg2rad(df["wd"].to_numpy()))
+    hour = df["hour"].to_numpy(dtype=int)
+    night = (hour < 6) | (hour >= 18)
+    height = df["blh"].to_numpy() * np.where(night, 0.45, 1)
+    base = baseline[:, None] * np.array([2.0, 0.6, 0.5, 0.8, 0.6, 0.5])
+    source = base.copy()
+    source[:, 0] *= multiplier
+    factual = _advection(source, u, v, height)
+    control = _advection(base, u, v, height)
+    fixed = (np.full(n, 4.0), np.zeros(n), np.full(n, 550.0))
+    df = df.assign(ws=np.hypot(u, v), wd=(270 - np.degrees(np.arctan2(v, u))) % 360, u=u, v=v)
+    df = df.iloc[np.repeat(np.arange(n), 6)].reset_index(drop=True)
+    site = np.tile(np.arange(6), n)
+    df["site"] = np.char.add("S", site.astype(str))
+    df["x_km"], df["y_km"] = 60 * (site % 3), 60 * (site // 3)
+    sigma = np.repeat(np.where(night, 0.42, 0.04), 6)
+    df["blh"] = height.repeat(6) * np.exp(rng.normal(size=n * 6) * sigma - sigma**2 / 2)
+    truth = pd.DataFrame(
+        {
+            "emissions": source.ravel(),
+            "emission_true": _advection(source, *fixed).ravel(),
+            "baseline_true": _advection(base, *fixed).ravel(),
+            "event_mask": event.repeat(6),
+            "factual_true": factual.ravel(),
+            "zero_feedback": factual.ravel(),
+            "spillover_true": np.where(site == 0, 0, (factual - control).ravel()),
+            "blh_true": height.repeat(6),
+            "sbl": night.repeat(6),
+        },
+        index=pd.MultiIndex.from_frame(df[["date", "site"]]),
+    )
+    return df, truth
+
+
+def _mechanism(
+    family: str,
+    df: pd.DataFrame,
+    dates: pd.DatetimeIndex,
+    met: dict[str, np.ndarray],
+    baseline: np.ndarray,
+    multiplier: np.ndarray,
+    event: np.ndarray,
+    rng: np.random.Generator,
+    noise_sd: float,
+    eps: np.ndarray,
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str], str]:
+    """Keep physical sources, fixed-weather concentrations and noisy sensors distinct."""
+    source = baseline * multiplier
+    fixed, target = source, "value"
+    extra: dict[str, np.ndarray] = {}
+    if family == "F7_aerosol_feedback":
+        clean, extra = _aerosol_feedback(met, dates, source)
+    elif family == "F8_short_shock_1wk":
+        # Identical stagnation in the policy and null twins.
+        met["ws"] = np.where(event, np.minimum(met["ws"], 1.0), met["ws"])
+        met["blh"] = np.where(event, np.minimum(met["blh"], 200.0), met["blh"])
+        clean = source * (4 / met["ws"]) ** 0.25 * (550 / met["blh"]) ** 0.2
+    elif family == "F9_ozone_regime_flip":
+        target = "O3"
+        summer = np.maximum(0, np.sin(2 * np.pi * (dates.dayofyear.to_numpy() - 80) / 365.25))
+        voc = 12 + 145 * summer**2
+        ref = np.full(len(dates), 0.65)
+        fixed = _ozone(source, voc, ref)
+        baseline = _ozone(baseline, voc, ref)
+        clean = _ozone(source, voc, np.clip(met["ssrd"] / 650, 0, 1))
+        # A separate, paired 10% NOx probe defines the sign even outside the policy.
+        delta = _ozone(0.9 * source, voc, ref) - fixed
+        extra = {
+            "VOC": voc,
+            "regime_delta": delta,
+            "regime_sign": np.sign(delta),
+            "regime": np.select(
+                [delta == 0, delta < 0, summer == 0],
+                ["neutral", "NOx_limited", "winter_titration"],
+                default="VOC_limited",
+            ),
+        }
+    df = df.assign(**met, date_unix=dates.as_unit("ns").astype("int64") // 10**9)
+    features = list(met)
+    if family == "F10_multisite_advection":
+        df, truth = _panel(df, baseline, multiplier, event, rng)
+        features.extend(["u", "v"])
+        eps = rng.normal(0, noise_sd, len(df))
+    else:
+        truth = pd.DataFrame(
+            {
+                "emissions": source,
+                "emission_true": fixed,
+                "baseline_true": baseline,
+                "event_mask": event,
+                "factual_true": clean,
+                "zero_feedback": clean,
+                **extra,
+            },
+            index=dates,
+        )
+    truth["weather_true"] = truth["factual_true"] - truth["emission_true"]
+    obs = np.maximum(0.5, truth["factual_true"].to_numpy() + eps)
+    truth["observed"] = obs
+    df[target] = df["value"] = obs
+    return df, truth, features, target
+
+
 def make_synthetic_benchmark(
     family: str = "F1_additive",
     *,
@@ -198,7 +392,7 @@ def make_synthetic_benchmark(
     event_start_day: int | None = None,
     event_duration_days: int | None = None,
     event_duration_hours: int | None = None,
-    event_reduction_pct: float = -30.0,
+    event_reduction_pct: float | None = None,
     null_control: bool = False,
     trend_pct_per_year: float = -5.0,
     noise_sd: float = 1.5,
@@ -210,7 +404,11 @@ def make_synthetic_benchmark(
     nonstationary_weather_drift: float = 0.0,
     seed: int = 42,
 ) -> SyntheticBenchmark:
-    """Create a synthetic air-quality benchmark with exact ground-truth components."""
+    """Create a synthetic air-quality benchmark with exact ground-truth components.
+
+    The default cut is 30% except for the fixed 40% F8 shock. F7–F10 are
+    hourly paired experiments. F10 has a (date, site) truth index.
+    """
     if family not in _VALID_FAMILIES:
         raise ValueError(f"Unknown family {family!r}; expected one of {sorted(_VALID_FAMILIES)}")
     if n_days < 7:
@@ -238,12 +436,40 @@ def make_synthetic_benchmark(
     if event_duration_hours is not None and int(event_duration_hours) < 1:
         raise ValueError(f"`event_duration_hours` must be >= 1, got {event_duration_hours!r}")
 
+    shock = family == "F8_short_shock_1wk"
+    if event_reduction_pct is None:
+        event_reduction_pct = -40.0 if shock else -30.0
+    if family in _MECHANISMS:
+        if met_memory_hours or floor_clip_quantile or interaction_lambda != 0.5:
+            raise ConfigError("F7–F10 do not support met_memory_hours or F6 interaction settings.")
+        if (
+            not np.isfinite([event_reduction_pct, trend_pct_per_year, noise_sd]).all()
+            or event_reduction_pct < -100
+            or noise_sd < 0
+        ):
+            raise ConfigError(
+                "Expected finite parameters, nonnegative noise and a cut of at most 100%."
+            )
+        if shock:
+            if (
+                event_duration_days not in (None, 7)
+                or event_duration_hours not in (None, 168)
+                or event_reduction_pct != -40
+            ):
+                raise ConfigError(
+                    "F8 specifies a seven-day -40% shock. Use null_control for its twin."
+                )
+            event_duration_hours = 168
+            if event_start_day is None:
+                event_start_day = min(n_days // 2, n_days - 7)
     rng = np.random.default_rng(int(seed))
     t0 = pd.Timestamp(start_date)
     try:
         step = pd.tseries.frequencies.to_offset(freq)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid `freq` {freq!r}: {exc}") from exc
+    if family in _MECHANISMS and step != pd.offsets.Hour():
+        raise ConfigError("The F7–F10 simulators require hourly sampling.")
     dates = pd.date_range(t0, t0 + pd.Timedelta(days=int(n_days)) - step, freq=freq)
     n = len(dates)
     dt_h = max(float((dates[1] - dates[0]).total_seconds() / 3600.0), 1e-6) if n > 1 else 1.0
@@ -273,6 +499,8 @@ def make_synthetic_benchmark(
             else min(14, max(2, int(n_days) // 6))
         )
         ev_end = ev_start + pd.Timedelta(days=ev_dur_d)
+    if family in _MECHANISMS and not ev_start < ev_end <= t0 + pd.Timedelta(days=n_days):
+        raise ConfigError("The complete event must fit inside the simulated record.")
     ev_mask = (dates >= ev_start) & (dates < ev_end)
     eff_reduction_pct = 0.0 if null_control else float(event_reduction_pct)
     ev_mult = np.where(ev_mask, 1.0 + eff_reduction_pct / 100.0, 1.0)
@@ -319,7 +547,12 @@ def make_synthetic_benchmark(
     floor_value, target_col = 0.5, "value"
     extra_truth: dict[str, Any] = {}
 
-    if family == "F3_titration":
+    if family in _MECHANISMS:
+        df_out, truth, met_covs, target_col = _mechanism(
+            family, df_out, dates, met, baseline_true, ev_mult, ev_mask, rng, noise_sd, eps
+        )
+        n = len(df_out)
+    elif family == "F3_titration":
         ox_emi_mol = np.maximum(
             18.0,
             (46.0 + 10.0 * np.sin(2.0 * np.pi * (doy - 100.0) / 365.25) + 0.4 * diurnal)
@@ -424,12 +657,18 @@ def make_synthetic_benchmark(
     missing_mask = np.zeros(n, dtype=bool)
     if float(missing_frac) > 0.0:
         obs_complete = df_out[target_col].to_numpy(dtype=float).copy()
-        obs_with_gaps, missing_mask = _inject_station_missingness(
-            obs_complete,
-            missing_frac=float(missing_frac),
-            block_hours=int(missing_block_hours),
-            seed=int(seed),
-        )
+        # Site-major strides preserve the duration in hours, including the
+        # protected initial day, when observations are interleaved by date.
+        obs_with_gaps = obs_complete.copy()
+        n_sites = 6 if family == "F10_multisite_advection" else 1
+        for site in range(n_sites):
+            rows = slice(site, None, n_sites)
+            obs_with_gaps[rows], missing_mask[rows] = _inject_station_missingness(
+                obs_complete[rows],
+                missing_frac=float(missing_frac),
+                block_hours=int(missing_block_hours),
+                seed=int(seed) + site,
+            )
         df_out[target_col] = obs_with_gaps
         if target_col != "value" and "value" in df_out.columns:
             df_out["value"] = obs_with_gaps
@@ -451,6 +690,13 @@ def make_synthetic_benchmark(
         "nonstationary_weather_drift": float(nonstationary_weather_drift),
         "seed": seed,
     }
+    if family in _MECHANISMS:
+        meta["reference"] = {
+            "F7_aerosol_feedback": "blh=550, ssrd=180",
+            "F8_short_shock_1wk": "ws=4, blh=550",
+            "F9_ozone_regime_flip": "light=0.65",
+            "F10_multisite_advection": "u=4, v=0, blh=550",
+        }[family]
     if family == "F6_interaction_dial":
         meta.update(
             {
@@ -507,6 +753,8 @@ def benchmark_interaction_diagnostics(
 ) -> dict[str, Any]:
     """Compute exact simulator-level separability and interaction diagnostics."""
     df, truth, fam = benchmark.df, benchmark.truth, benchmark.family
+    if fam in _MECHANISMS:
+        raise ConfigError("Use paired OSSE evaluation for F7–F10.")
     n = len(df)
     if n < 5:
         raise ValueError("Need at least 5 timestamps for benchmark_interaction_diagnostics.")
@@ -631,7 +879,15 @@ def evaluate_benchmark(
         raise KeyError(f"Column {target_truth_col!r} not found in `benchmark.truth`.")
 
     res_s = pd.to_numeric(result[col], errors="coerce")
-    if not isinstance(res_s.index, pd.DatetimeIndex):
+    panel = isinstance(benchmark.truth.index, pd.MultiIndex)
+    if panel:
+        if {"date", "site"} <= set(result):
+            res_s.index = pd.MultiIndex.from_arrays(
+                [pd.to_datetime(result["date"]), result["site"]], names=["date", "site"]
+            )
+        if res_s.index.names != ["date", "site"] or not res_s.index.is_unique:
+            raise ValueError("A panel result needs unique (date, site) keys.")
+    elif not isinstance(res_s.index, pd.DatetimeIndex):
         if "date" not in result.columns:
             raise ValueError("`result` must have a DatetimeIndex or 'date' column.")
         res_s = pd.Series(res_s.to_numpy(dtype=float), index=pd.to_datetime(result["date"]))
@@ -672,7 +928,11 @@ def evaluate_benchmark(
             )
             absorption_pct = 100.0 - event_recovery_pct
 
-    met_df = benchmark.df.set_index("date").reindex(common).iloc[fin][benchmark.met_covariates]
+    met_df = (
+        benchmark.df.set_index(["date", "site"] if panel else "date")
+        .reindex(common)
+        .iloc[fin][benchmark.met_covariates]
+    )
     X_w = met_df.apply(pd.to_numeric, errors="coerce").fillna(0.0).to_numpy(dtype=float)
     if "weather_true" in benchmark.truth.columns:
         w_true = pd.to_numeric(
