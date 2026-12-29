@@ -80,6 +80,26 @@ _MCP_METHODS: tuple[tuple[str, str], ...] = (
         "audit_eiv",
         "Audit diurnal reanalysis BLH errors-in-variables (nocturnal proxy leakage).",
     ),
+    (
+        "audit_feedback",
+        "Audit Trap 3 aerosol-BLH feedback via control-function HAC test and Hansen J overidentification.",
+    ),
+    (
+        "start_normalise_iv",
+        "Start exogenous-synoptic IV normalisation with overidentification exclusion refusal.",
+    ),
+    (
+        "start_climate_penalty",
+        "Start dual static vs trailing-window climate-penalty decomposition job.",
+    ),
+    (
+        "tail_extremes",
+        "Standardise distributional tails (P50-P99) and WHO 2021 exceedance days from a run or draw table.",
+    ),
+    (
+        "start_shock_ssm",
+        "Start sparse emission-shock state-space inversion (gam or tree met_head, gap-tolerant).",
+    ),
     ("calibrate_met", "Calibrate noisy reanalysis meteorology against ground/sonde observations."),
     (
         "fuse_blh",

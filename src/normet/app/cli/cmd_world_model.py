@@ -334,3 +334,76 @@ def _register(builder: CommandBuilder) -> None:
         click.echo(
             f"[world-rollout] {len(rollout.species)} species × {int(m['n_steps'])} steps → {cfg['out_path']}; {m['primary_species']} mean diff={m['mean_diff']:+.3f} ({m['pct_change']:+.1f} %)"
         )
+
+    @builder.command(
+        "shock-ssm",
+        "--target~ --met@met_vars~ --met-head:ch=gam|tree --transform:ch=log|identity --train-size:int --embargo:int --no-gaps:flag=0 --n-knots:int --rounds:int --lambda-1:float --lambda-2:float --n-boot:int --unpaired:flag --seed:int --events-out:out --states-out:out --summary@summary_path:out",
+        OPT_OUT,
+        OPT_CFG,
+    )
+    def shock_ssm_cmd(input: Path, **opts: Any) -> None:
+        from ...world_model.shock_ssm import ShockSSMConfig, ShockSSMWorldModel
+
+        cfg = _cfg_from_opts(opts)
+        target = _require_option(cfg, "target", "--target")
+        met_vars = _split_csv(_require_option(cfg, "met_vars", "--met")) or []
+        if not met_vars:
+            raise click.UsageError("--met must name at least one meteorological column")
+        ssm_cfg = ShockSSMConfig(
+            train_size=int(cfg["train_size"]) if cfg.get("train_size") is not None else None,
+            embargo=_cfg_int(cfg, "embargo", 1),
+            transform=cfg.get("transform") or "log",
+            met_head=cfg.get("met_head") or "gam",
+            allow_gaps=not bool(cfg.get("no_gaps")),
+            n_knots=_cfg_int(cfg, "n_knots", 4),
+            rounds=_cfg_int(cfg, "rounds", 3),
+            lambda_1=float(cfg["lambda_1"]) if cfg.get("lambda_1") is not None else None,
+            lambda_2=float(cfg["lambda_2"]) if cfg.get("lambda_2") is not None else None,
+            n_boot=_cfg_int(cfg, "n_boot", 499),
+            seed=_cfg_int(cfg, "seed", 42),
+        )
+        res = (
+            ShockSSMWorldModel(ssm_cfg)
+            .fit(_load_table(input), target, met_vars)
+            .normalise(paired=not bool(cfg.get("unpaired")))
+        )
+        out_p = Path(cfg["out_path"])
+        _save_table(res.df.rename_axis("date").reset_index(), out_p)
+        if cfg.get("events_out"):
+            _save_table(res.events, Path(cfg["events_out"]))
+        if cfg.get("states_out"):
+            _save_table(res.states.rename_axis("date").reset_index(), Path(cfg["states_out"]))
+        if cfg.get("summary_path"):
+            import numpy as np
+
+            def _clean(v: Any) -> Any:
+                if isinstance(v, pd.Timestamp):
+                    return v.isoformat()
+                if isinstance(v, (bool, np.bool_)):
+                    return bool(v)
+                if isinstance(v, (int, np.integer)):
+                    return int(v)
+                if isinstance(v, (float, np.floating)):
+                    return _finite_or_none(float(v))
+                return v
+
+            meta_json = {str(k): _clean(v) for k, v in res.metadata.items()}
+            events_json = [
+                {str(k): _clean(v) for k, v in row.items()} for row in res.events.to_dict("records")
+            ]
+            _write_json(
+                Path(cfg["summary_path"]),
+                {
+                    "target": target,
+                    "met_vars": met_vars,
+                    "rows": int(len(res.df)),
+                    "n_events": int(len(res.events)),
+                    "metadata": meta_json,
+                    "events": events_json,
+                },
+                newline=True,
+            )
+        click.echo(
+            f"[shock-ssm] {len(res.df):,} rows, {len(res.events)} event(s) "
+            f"(met_head={ssm_cfg.met_head}, missing={res.metadata['n_missing_steps']}) -> {out_p}"
+        )

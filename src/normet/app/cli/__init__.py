@@ -93,6 +93,7 @@ def _build_cli() -> Any:
     cmd_diagnostics._register(builder)
     cmd_causal._register(builder)
     cmd_analysis._register_cv(builder)
+    cmd_analysis._register_climate(builder)
     cmd_agent._register_reporting(builder)
     return cli
 

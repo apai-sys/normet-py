@@ -14,6 +14,7 @@ from ._common import (
     _cfg_float,
     _cfg_from_opts,
     _cfg_int,
+    _finite_or_none,
     _load_table,
     _parse_model_config,
     _require_option,
@@ -360,3 +361,99 @@ def _register(builder: CommandBuilder) -> None:
             night_hours=tuple(int(h) for h in nh) if nh else (22, 23, 0, 1, 2, 3, 4, 5),
         )
         _write_audit_output(res, cfg, "audit-eiv", click)
+
+    def _feedback_schema(cfg: dict[str, Any]) -> Any:
+        from ...core.specs import CausalMetSchema
+
+        syn = _split_csv(cfg.get("synoptic"))
+        fb = _split_csv(cfg.get("feedback_vars"))
+        if bool(syn) != bool(fb):
+            raise click.UsageError(
+                "Supply both --synoptic and --feedback-vars when specifying a custom feedback schema."
+            )
+        if not syn or not fb:
+            return None
+        return CausalMetSchema(exogenous_synoptic=tuple(syn), feedback_prone=tuple(fb))
+
+    def _json_clean(obj: Any) -> Any:
+        import numpy as np
+
+        if isinstance(obj, dict):
+            return {str(k): _json_clean(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_json_clean(v) for v in obj]
+        if isinstance(obj, (bool, np.bool_)):
+            return bool(obj)
+        if isinstance(obj, (int, np.integer)):
+            return int(obj)
+        if isinstance(obj, (float, np.floating)):
+            return _finite_or_none(float(obj))
+        return obj
+
+    @builder.command(
+        "audit-feedback",
+        "--target~ --synoptic --feedback-vars --n-splits:int --embargo:int --json-out:out",
+        OPT_OUT_CFG,
+    )
+    def audit_feedback_cmd(input: Path, **opts: Any) -> None:
+        from ... import audit_aerosol_feedback
+
+        cfg = _cfg_from_opts(opts)
+        res = audit_aerosol_feedback(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            schema=_feedback_schema(cfg),
+            n_splits=_cfg_int(cfg, "n_splits", 5),
+            embargo=_cfg_int(cfg, "embargo", 0),
+        )
+        payload = _json_clean(res.to_dict())
+        lines = [
+            "Trap 3 Aerosol-BLH Feedback Audit",
+            f"  severity: {res.severity} (collider={res.collider_severity}, weak_iv={res.weak_iv_warning})",
+            f"  first_stage_f: {res.first_stage_f:.2f}, first_stage_r2_oof: {res.first_stage_r2_oof:.3f}",
+            f"  exclusion_status: {res.exclusion_status}"
+            + (
+                f" (Hansen J={res.overid_stat:.2f}, p={res.overid_p_value:.3g})"
+                if res.overid_stat is not None and res.overid_p_value is not None
+                else ""
+            ),
+            f"  synoptic: {', '.join(res.schema.exogenous_synoptic)}",
+            f"  feedback_prone: {', '.join(res.schema.feedback_prone)}",
+        ]
+        summary_txt = "\n".join(lines)
+        out_p = Path(cfg["out_path"])
+        if out_p.suffix.lower() == ".json":
+            _write_json(out_p, payload, newline=True)
+        else:
+            _write_text(out_p, summary_txt + "\n")
+        if cfg.get("json_out"):
+            _write_json(Path(cfg["json_out"]), payload, newline=True)
+        click.echo(f"[audit-feedback] wrote {out_p}\n{summary_txt}")
+
+    @builder.command(
+        "normalise-iv",
+        "--target~ --synoptic --feedback-vars --mode:ch=2sls|control_function --n-splits:int --embargo:int --summary@summary_path:out",
+        OPT_OUT_CFG,
+    )
+    def normalise_iv_cmd(input: Path, **opts: Any) -> None:
+        from ... import normalise_exogenous_iv
+
+        cfg = _cfg_from_opts(opts)
+        res = normalise_exogenous_iv(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            schema=_feedback_schema(cfg),
+            mode=cfg.get("mode") or "2sls",
+            n_splits=_cfg_int(cfg, "n_splits", 5),
+            embargo=_cfg_int(cfg, "embargo", 0),
+        )
+        out_p = Path(cfg["out_path"])
+        _save_table(res.df.rename_axis("date").reset_index(), out_p)
+        if cfg.get("summary_path"):
+            _write_json(Path(cfg["summary_path"]), _json_clean(res.to_dict()), newline=True)
+        share_txt = "n/a" if res.feedback_share is None else f"{100 * res.feedback_share:.1f}%"
+        click.echo(
+            f"[normalise-iv] point_identified={res.point_identified}, "
+            f"exclusion={res.exclusion_status}, F={res.audit.first_stage_f:.2f}, "
+            f"feedback_share={share_txt} -> {out_p}" + (f" ({res.reason})" if res.reason else "")
+        )

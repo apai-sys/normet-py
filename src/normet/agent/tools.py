@@ -59,6 +59,9 @@ _OUTPUTS = {
     "invert_multisite": "inversion/summary.json",
     "met_features": "met_features.csv",
     "world_model": "world_model.csv",
+    "normalise_iv": "iv_normalised.csv",
+    "climate_penalty": "climate_penalty.csv",
+    "shock_ssm": "shock_ssm.csv",
 }
 _SIMPLE_READERS: dict[str, Any] = {
     "cv": readings.cv_reading,
@@ -81,6 +84,27 @@ def _is_chronos_backend(backend: str | None) -> bool:
 
 def _cut(text: str, limit: int = 4000) -> str:
     return text if len(text) <= limit else "…" + text[-limit:]
+
+
+def _json_safe(obj: Any) -> Any:
+    import math
+
+    import numpy as np
+
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+    return obj
 
 
 class Tools:
@@ -1134,6 +1158,325 @@ class Tools:
             day_hours=tuple(day_hours) if day_hours else (13, 14, 15, 16),
             night_hours=tuple(night_hours) if night_hours else (22, 23, 0, 1, 2, 3, 4, 5),
         ).summary()
+
+    def audit_feedback(
+        self,
+        target: str,
+        data: str | None = None,
+        example: str | None = None,
+        synoptic_cols: list[str] | None = None,
+        feedback_cols: list[str] | None = None,
+        n_splits: int = 5,
+        embargo: int = 0,
+    ) -> str:
+        """Synchronous Trap 3 aerosol-BLH control-function feedback and Hansen J overid audit."""
+        from normet import CausalMetSchema, audit_aerosol_feedback
+
+        if bool(synoptic_cols) != bool(feedback_cols):
+            raise ValueError(
+                "supply both synoptic_cols and feedback_cols when specifying a custom feedback schema"
+            )
+        schema = (
+            CausalMetSchema(
+                exogenous_synoptic=tuple(synoptic_cols),
+                feedback_prone=tuple(feedback_cols),
+            )
+            if synoptic_cols and feedback_cols
+            else None
+        )
+        res = audit_aerosol_feedback(
+            self._table(self._source(data, example)),
+            target=target,
+            schema=schema,
+            n_splits=int(n_splits),
+            embargo=int(embargo),
+        )
+        return json.dumps(_json_safe(res.to_dict()), allow_nan=False)
+
+    def start_normalise_iv(
+        self,
+        target: str,
+        data: str | None = None,
+        example: str | None = None,
+        synoptic_cols: list[str] | None = None,
+        feedback_cols: list[str] | None = None,
+        mode: str | None = None,
+        n_splits: int | None = None,
+        embargo: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Exogenous-synoptic IV normalisation with overidentification refusal (``normet normalise-iv``)."""
+        if bool(synoptic_cols) != bool(feedback_cols):
+            raise ValueError(
+                "supply both synoptic_cols and feedback_cols when specifying a custom feedback schema"
+            )
+        return self._start_cli(
+            "normalise_iv",
+            "normalise-iv",
+            data=data,
+            example=example,
+            label=label,
+            tail=["--out", _OUTPUTS["normalise_iv"], "--summary", "iv_summary.json"],
+            target=target,
+            synoptic=synoptic_cols,
+            feedback_vars=feedback_cols,
+            mode=mode,
+            n_splits=n_splits,
+            embargo=embargo,
+        )
+
+    def start_climate_penalty(
+        self,
+        target: str,
+        covariates: list[str],
+        static_start: str,
+        static_end: str,
+        data: str | None = None,
+        example: str | None = None,
+        shifting_years: int = 1,
+        resample_vars: list[str] | None = None,
+        stratify_by: list[str] | None = None,
+        backend: str | None = None,
+        train_fraction: float | None = None,
+        embargo: int | None = None,
+        n_samples: int | None = None,
+        sampling: str | None = None,
+        seed: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Dual static vs trailing climate-penalty decomposition (``normet climate-penalty``)."""
+        if not covariates:
+            raise ValueError("give the covariates to condition on")
+        return self._start_cli(
+            "climate_penalty",
+            "climate-penalty",
+            data=data,
+            example=example,
+            label=label,
+            tail=[
+                "--out",
+                _OUTPUTS["climate_penalty"],
+                "--trends-out",
+                "climate_trends.csv",
+                "--summary",
+                "climate_penalty_summary.json",
+            ],
+            target=target,
+            covariates=covariates,
+            static_start=static_start,
+            static_end=static_end,
+            shifting_years=shifting_years,
+            resample_vars=resample_vars,
+            stratify_by=stratify_by,
+            backend=backend,
+            train_fraction=train_fraction,
+            embargo=embargo,
+            n_samples=n_samples,
+            sampling=sampling,
+            seed=seed,
+        )
+
+    def tail_extremes(
+        self,
+        path: str,
+        draw_cols: list[str] | None = None,
+        date_col: str = "date",
+        tail_method: str = "mixture_quantile",
+        period: str = "year",
+        threshold: str | float = "WHO2021",
+        pollutant: str | None = None,
+        calibration_end: str | None = None,
+        pot_quantile: float | None = None,
+        min_hours_per_day: int = 18,
+        n_samples: int = 200,
+        seed: int = 7_654_321,
+        out_path: str | None = None,
+    ) -> str:
+        """Synchronous distributional tail and exceedance-day standardisation on a run or draw table."""
+        from pathlib import Path
+        from typing import cast
+
+        import numpy as np
+
+        from normet import normalise_distributional_tails
+        from normet.core.engine import EngineFit, resolve_engine
+        from normet.utils.provenance import load_run
+
+        src = Path(self.path(path))
+        dest = Path(self.path(out_path, must_exist=False)) if out_path is not None else None
+        if isinstance(threshold, str) and threshold.strip().upper() == "WHO2021":
+            thr_arg: Any = "WHO2021"
+        else:
+            try:
+                thr_arg = float(threshold)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("threshold must be 'WHO2021' or a finite number") from exc
+
+        suffix = src.suffix.lower()
+        if suffix == ".joblib":
+            from normet.world_model.latent_wm import SeparableWorldModel
+
+            loaded = load_run(src)
+            if loaded.model is None or loaded.df_prep is None:
+                raise ValueError("run archive holds no fitted model and prepared table")
+            if isinstance(loaded.model, SeparableWorldModel) or not callable(
+                getattr(loaded.model, "predict", None)
+            ):
+                raise ValueError(
+                    "tail_extremes from a .joblib archive requires a single fitted tree model; "
+                    "pass a wide draws CSV or NPZ file for world-model or cross-fit draws"
+                )
+            run_cfg = dict(loaded.metadata.get("config") or {})
+            covs = list(run_cfg.get("covariates") or [])
+            if not covs:
+                raise ValueError("run archive records no covariates")
+            target_name = str(run_cfg.get("target") or "value")
+            df_prep = loaded.df_prep
+            has_split = "set" in df_prep.columns
+            eval_df = df_prep.loc[df_prep["set"] == "testing"].copy() if has_split else df_prep
+            pool_df = df_prep.loc[df_prep["set"] == "training"].copy() if has_split else df_prep
+            if eval_df.empty or pool_df.empty:
+                raise ValueError("run archive requires non-empty training and testing blocks")
+            fit = EngineFit(
+                eval_df,
+                loaded.model,
+                (target_name,),
+                {
+                    "covariates": covs,
+                    "log_transform": bool(run_cfg.get("log_transform", False)),
+                },
+            )
+            intervene_kw: dict[str, Any] = {
+                "resample_df": pool_df,
+                "aggregate": False,
+                "n_samples": int(n_samples),
+                "seed": int(seed),
+                "paired": False,
+            }
+            if run_cfg.get("variables_resample") is not None:
+                intervene_kw["variables_resample"] = list(run_cfg["variables_resample"])
+            if run_cfg.get("back_transform") is not None:
+                intervene_kw["back_transform"] = run_cfg["back_transform"]
+            cf = resolve_engine("tree").intervene(fit, **intervene_kw)
+            res = normalise_distributional_tails(
+                cf,
+                tail_method=cast(Any, tail_method),
+                period=cast(Any, period),
+                threshold=thr_arg,
+                pollutant=pollutant,
+                calibration_end=calibration_end,
+                pot_quantile=pot_quantile,
+                min_hours_per_day=int(min_hours_per_day),
+            )
+        elif suffix == ".npz":
+            with np.load(src, allow_pickle=False) as archive:
+                if "draws" not in archive or "dates" not in archive:
+                    raise ValueError("NPZ input must contain 'draws' and 'dates' arrays")
+                draws_arr = np.asarray(archive["draws"], dtype=float)
+                dates_idx = pd.DatetimeIndex(pd.to_datetime(archive["dates"]))
+            res = normalise_distributional_tails(
+                draws_arr,
+                dates=dates_idx,
+                tail_method=cast(Any, tail_method),
+                period=cast(Any, period),
+                threshold=thr_arg,
+                pollutant=pollutant,
+                calibration_end=calibration_end,
+                pot_quantile=pot_quantile,
+                min_hours_per_day=int(min_hours_per_day),
+            )
+        else:
+            df = self._table(str(src))
+            if date_col in df.columns:
+                dates_idx = pd.DatetimeIndex(pd.to_datetime(df[date_col]))
+            elif isinstance(df.index, pd.DatetimeIndex):
+                dates_idx = df.index
+            else:
+                raise ValueError(f"no timestamp column {date_col!r} in {src.name}")
+            cols = (
+                list(draw_cols)
+                if draw_cols
+                else [
+                    str(c)
+                    for c in df.columns
+                    if str(c) not in (date_col, "observed", "set")
+                    and pd.api.types.is_numeric_dtype(df[c])
+                ]
+            )
+            if not cols:
+                raise ValueError("no numeric draw columns found; pass draw_cols")
+            draws_arr = df[cols].to_numpy(dtype=float).T
+            res = normalise_distributional_tails(
+                draws_arr,
+                dates=dates_idx,
+                tail_method=cast(Any, tail_method),
+                period=cast(Any, period),
+                threshold=thr_arg,
+                pollutant=pollutant,
+                calibration_end=calibration_end,
+                pot_quantile=pot_quantile,
+                min_hours_per_day=int(min_hours_per_day),
+            )
+
+        out_df = res.df.reset_index()
+        if dest is not None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            out_df.to_csv(dest, index=False)
+        payload = _json_safe(
+            {
+                "tail_method": res.tail_method,
+                "threshold": float(res.threshold),
+                "tail_mean_divergence": res.tail_mean_divergence,
+                "metadata": res.metadata,
+                "periods": out_df.to_dict("records"),
+                **({"out_path": str(dest)} if dest is not None else {}),
+            }
+        )
+        return json.dumps(payload, allow_nan=False)
+
+    def start_shock_ssm(
+        self,
+        target: str,
+        met_vars: list[str],
+        data: str | None = None,
+        example: str | None = None,
+        met_head: str | None = None,
+        transform: str | None = None,
+        train_size: int | None = None,
+        embargo: int | None = None,
+        allow_gaps: bool = True,
+        n_boot: int | None = None,
+        paired: bool = True,
+        seed: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Sparse emission-shock state-space inversion (``normet shock-ssm``)."""
+        if not met_vars:
+            raise ValueError("give the meteorological covariates to condition on")
+        return self._start_cli(
+            "shock_ssm",
+            "shock-ssm",
+            data=data,
+            example=example,
+            label=label,
+            flags=((not allow_gaps, "--no-gaps"), (not paired, "--unpaired")),
+            tail=[
+                "--out",
+                _OUTPUTS["shock_ssm"],
+                "--events-out",
+                "shock_events.csv",
+                "--summary",
+                "shock_ssm_summary.json",
+            ],
+            target=target,
+            met=met_vars,
+            met_head=met_head,
+            transform=transform,
+            train_size=train_size,
+            embargo=embargo,
+            n_boot=n_boot,
+            seed=seed,
+        )
 
     def calibrate_met(
         self,
