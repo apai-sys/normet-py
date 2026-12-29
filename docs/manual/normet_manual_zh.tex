@@ -83,7 +83,7 @@
 \vspace{1.2cm}
 {\large\bfseries 用户手册\par}
 \vspace{0.3cm}
-{\large 版本 0.3.0\par}
+{\large 版本 0.4.0\par}
 \vfill
 {\large 一个桌面应用，一个 Python 库：从空气质量记录中剥离天气的影响，\\
 并回答一项干预究竟改变了什么。\par}
@@ -194,7 +194,7 @@
 写脚本、上服务器、用笔记本，装 Python 包。
 
 \section{macOS}
-打开 \code{Normet-0.3.0-macos-arm64.dmg}，把 \code{Normet.app} 拖进\code{应用程序}文件夹。
+打开 \code{Normet-0.4.0-macos-arm64.dmg}，把 \code{Normet.app} 拖进\code{应用程序}文件夹。
 应用自带 Python、Qt、FLAML、LightGBM 和 XGBoost，以及数据工作室要用的读取器，所以去气象化、
 合成控制和数据获取都不用另装东西。首次启动比以后慢，因为要建字体缓存；之后的启动复用它
 （保存在 \code{\textasciitilde/.normet/matplotlib}）。建立期间会显示启动画面。
@@ -208,10 +208,10 @@
 带相应扩展的 \nm{}（见下文）。
 
 \section{Windows 和 Linux}
-Windows 上运行 \code{normet-setup-0.3.0.exe}。这是一个 Inno~Setup 安装向导，会添加开始菜单
+Windows 上运行 \code{normet-setup-0.4.0.exe}。这是一个 Inno~Setup 安装向导，会添加开始菜单
 快捷方式和可选的桌面快捷方式。安装程序未签名，首次运行时 SmartScreen 会显示\emph{Windows 已
 保护你的电脑}：选\emph{更多信息} $\rightarrow$ \emph{仍要运行}。Linux 上下载
-\code{Normet-0.3.0-x86\_64.AppImage}，赋予可执行权限（\code{chmod +x}）后运行。精简的发行版
+\code{Normet-0.4.0-x86\_64.AppImage}，赋予可执行权限（\code{chmod +x}）后运行。精简的发行版
 上，Qt 可能需要 \code{libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0}。
 
 安装包由仓库的 \code{build-gui.yml} 工作流构建（每个操作系统一个；PyInstaller 不能交叉编译），

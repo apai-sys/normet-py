@@ -204,7 +204,7 @@ the [roadmap](https://github.com/apai-sys/normet-py/blob/main/docs/roadmap.md).
                   Counterfactual Modelling for Air Quality Time Series},
   author       = {Congbo Song},
   year         = {2026},
-  note         = {Python package version 0.3.0},
+  note         = {Python package version 0.4.0},
   organization = {University of Manchester},
   url          = {https://github.com/apai-sys/normet-py},
 }

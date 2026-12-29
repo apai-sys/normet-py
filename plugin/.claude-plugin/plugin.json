@@ -1,6 +1,6 @@
 {
   "name": "normet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Meteorological normalisation (de-weathering) of air-quality time series and synthetic control for intervention effects.",
   "author": {
     "name": "normet contributors",

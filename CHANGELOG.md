@@ -6,8 +6,42 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-29
+
 ### Added
 
+- **Unified three-axis `do_all` interface (Python, CLI, MCP).** `do_all` now
+  dispatches over three orthogonal axes: `engine` (`tree | crossfit | dml |
+  world_model | chronos | shock_ssm | iv`, with `tree_backend` `lightgbm |
+  flaml`, CLI default `tree` + `lightgbm`), `integration` (`auto | exact |
+  fast | mc`), and `climate` (`record | static | shifting | dual_penalty`),
+  rejecting conflicting cross-engine or config arguments cleanly instead of
+  falling back silently.
+- **Aerosol–BLH feedback audit & exogenous IV normalisation (`normet.analysis.feedback`).**
+  Added `audit_aerosol_feedback` and `normalise_exogenous_iv` (`normet audit
+  feedback`, `normet do-all --engine iv`, MCP `audit_feedback`) with weak-IV,
+  exclusion, and partial-identification bounds for Trap 3 aerosol–boundary-layer
+  coupling.
+- **Dual-baseline climate penalty & distributional tail standardisation (`normet.analysis.climate_extremes`).**
+  Added `climate_penalty_normalise` (folded into `normet do-all --climate
+  dual_penalty`) and `tail_extremes_normalise` (`normet analyse tails`, MCP
+  `start_tail_extremes`) for static vs shifting reference climates and WHO/NAAQS
+  exceedance probabilities.
+- **Sparse emission-shock state-space world model (`normet.world_model.shock_ssm`).**
+  Added `ShockSSMWorldModel` with banded ADMM inversion (`normet do-all --engine
+  shock_ssm`, MCP `start_do_all(engine="shock_ssm")`) separating meteorology,
+  smooth drift, and sparse step/pulse shocks.
+- **Mechanism benchmarks F7–F10 & paired CTM OSSE scoring (`normet.eval.osse`).**
+  Extended synthetic benchmarks to cover aerosol feedback, shifting climate
+  penalties, sparse shocks, and coupled-physics OSSE scoring.
+- **ERA5 synoptic instruments & measured BLH profiler loaders (`normet.io.era5_synoptic`,
+  `normet.io.profilers`) and `AtmosphericDataset` (`normet.core.dataset`).**
+  Added synoptic instrument / radiosonde / ceilometer loaders and an optional
+  xarray bridge for multi-site atmospheric panels.
+- **Acyclic architecture DAG & unified counterfactual engine protocol.**
+  Eliminated nine subpackage import cycles (enforced by CI DAG tests), split
+  monolithic CLI and ICN modules into bounded units, and unified counterfactual
+  dispatch behind `CounterfactualEngine`.
 - **Normalisation specifications.** `do_all` accepts independent column roles,
   reference climate and engine settings. `SingleConfig.to_specs()` preserves
   predictor order and marks inferred roles. Conflicting options and unsupported
@@ -35,6 +69,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking: 13-entry grouped CLI hierarchy.** Collapsed 62 flat top-level CLI
+  commands into 6 direct commands (`do-all`, `train`, `normalise`, `figure`,
+  `report`, `info`) and 7 domain groups (`analyse`, `audit`, `physics`, `scm`,
+  `transport`, `chronos`, `lab`). Removed redundant top-level `deweather`,
+  `world-model`, `shock-ssm`, `normalise-iv`, and `climate-penalty` commands
+  (now `normet do-all --engine ...` / `--climate dual_penalty`) and dropped the
+  `quantized` integration alias from CLI and MCP.
+- **Native macOS Swift app & bridge aligned to the 0.4.0 CLI.** Migrated the
+  Swift app (`AppModel`, `CommandPalette`, `SelfTest`, `WorkflowPanels`) to emit
+  native grouped CLI commands directly, removed the legacy translation shim from
+  `native-mac/bridge/normet_bridge.py`, and aligned `info.commands` 1:1 with the
+  Click CLI (57 commands).
 - **LightGBM tunes on folds that are contiguous in time.** `cv_strategy` defaults to `"auto"`:
   blocked folds one day apart where the rows carry dates, random ones otherwise. Neighbouring
   hours used to sit on both sides of a fold, so the search favoured trees that memorise the
@@ -127,6 +173,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 These have no deprecation period: before 1.0 the public API may change in any release.
 
+- **`Chronos2Estimator` and `CHRONOS_BACKEND_ALIASES` (`"chronos-2"`, `"chronos-3"`).**
+  Use `ChronosEstimator` and `engine="chronos"` (or `backend="chronos"` in legacy
+  Python calls); checkpoint selection remains explicit via `model_name=`.
+- **Legacy `do-all` CLI flags** `--backend`, `--normalise-method`, `--cross-fit`,
+  `--no-cross-fit`, and `--method`, replaced by `--engine`, `--tree-backend`,
+  `--integration`, and `--climate`.
 - **The `backend` argument of `crps_from_quantiles` and `crps_from_samples`**, and the Rust
   kernel behind `backend="rust"`. The array version is faster than the kernel was.
 - **SCM backends `scm`, `abadie` and `mlscm`**, with `scm_abadie` and `mlscm()`. The default

@@ -8,7 +8,7 @@ If you use `normet` in your work, please cite the package:
                   Counterfactual Modelling for Air Quality Time Series},
   author       = {Congbo Song},
   year         = {2026},
-  note         = {Python package version 0.3.0},
+  note         = {Python package version 0.4.0},
   organization = {University of Manchester},
   url          = {https://github.com/apai-sys/normet-py},
 }

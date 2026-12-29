@@ -1,6 +1,6 @@
 {
   "name": "@local/normet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "The normet MCP server as a DSH bundle: meteorological normalisation and synthetic control for air-quality time series.",

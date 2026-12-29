@@ -1,6 +1,6 @@
 # Roadmap
 
-`normet` is at version **0.3.0**, the first PyPI upload since 0.2.4. The 1.0
+`normet` is at version **0.4.0**. The 1.0
 line, when it is tagged, is about *hardening* rather than adding features, and
 it will commit the project to API stability for downstream users.
 

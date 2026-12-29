@@ -11,7 +11,7 @@ authors:
   - given-names: Congbo
     family-names: Song
     affiliation: University of Manchester
-version: 0.3.0
+version: 0.4.0
 license: MIT
 repository-code: "https://github.com/apai-sys/normet-py"
 url: "https://github.com/apai-sys/normet-py/tree/main/docs"
