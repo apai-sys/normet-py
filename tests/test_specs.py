@@ -49,7 +49,7 @@ def record() -> pd.DataFrame:
 
 def test_public_exports_and_legacy_field_order() -> None:
     for name in specs.__all__:
-        assert getattr(nm, name) is getattr(nm.core, name) is getattr(specs, name)
+        assert getattr(nm.core, name) is getattr(specs, name)
     expected = """
         target backend covariates variables_resample split_method train_fraction model_config
         n_samples aggregate seed n_cores resample_df memory_save verbose log_transform

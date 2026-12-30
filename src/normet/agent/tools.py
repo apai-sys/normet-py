@@ -765,7 +765,14 @@ class Tools:
             ]
         elif engine == "world_model":
             job_kind = "world_model"
-            tail = ["--out", _OUTPUTS["world_model"], "--summary", "world_model_summary.json"]
+            tail = [
+                "--out",
+                _OUTPUTS["world_model"],
+                "--run-path",
+                "run",
+                "--summary",
+                "world_model_summary.json",
+            ]
         elif engine == "chronos":
             job_kind = "deweather"
             tail = (

@@ -1732,12 +1732,12 @@ def test_top_level_exports_available():
         "compute_duan_smearing",
         "CrossFitNormaliseResult",
         "crossfit_normalise",
-        "NormalisationDiagnostics",
         "diagnose_normalisation",
         "support_audit",
         "ale",
     ):
         assert hasattr(nm, name), f"Missing export: {name}"
+    assert hasattr(nm.analysis, "NormalisationDiagnostics")
 
 
 @needs_lgb

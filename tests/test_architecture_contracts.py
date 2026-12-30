@@ -243,3 +243,74 @@ def test_missing_weather_does_not_produce_spurious_gain():
     assert audit["raw_audit"]["value"]["status"] == "unavailable"
     assert audit["raw_audit"]["value"]["reason"] == "No meteorological features"
     assert np.isnan(audit["separability_gain"]["mean_rc_nonlinear_latent"])
+
+
+def test_tier2_split_contracts_and_dynamic_dispatch(monkeypatch):
+    """Lock dataclass boundaries, operator logger names, and self-dispatch after Tier 2 splits."""
+    import dataclasses
+
+    from normet.foundation import (
+        ChronosEstimator,
+        CounterfactualResult,
+        _op_backtest,
+        _op_interpret,
+        _op_scm_events,
+    )
+    from normet.foundation import operators as ops
+    from normet.world_model import SeparableWorldModel, WorldModelConfig
+
+    # 1. Dataclass boundaries preserved (CounterfactualResult yes, ChronosEstimator no)
+    assert dataclasses.is_dataclass(CounterfactualResult)
+    assert not dataclasses.is_dataclass(ChronosEstimator)
+
+    # 2. Split operator modules preserve the canonical logger namespace
+    for mod in (_op_scm_events, _op_interpret, _op_backtest):
+        assert mod.log.name == "normet.foundation.operators"
+    for name in ops.__all__:
+        assert hasattr(ops, name)
+
+    # 3. ChronosEstimator split helpers dispatch through self (respecting instance overrides)
+    est = ChronosEstimator()
+    seen_caps: list[bool] = []
+
+    def _fake_caps() -> dict[str, object]:
+        seen_caps.append(True)
+        return {
+            "supported": True,
+            "family": "chronos-3",
+            "pipeline_class": "StubPipeline",
+            "has_aggregation_param": True,
+            "has_aggregation_indices_param": True,
+            "has_aggregation_head": True,
+            "max_native_horizon": 48,
+            "supported_aggregations": ("max", "mean"),
+            "complete_window_only": True,
+            "reason": None,
+        }
+
+    monkeypatch.setattr(est, "aggregation_capabilities", _fake_caps)
+    caps = est._check_aggregation_support("max", 24)
+    assert seen_caps == [True]
+    assert caps["max_native_horizon"] == 48
+
+    # 4. SeparableWorldModel split helpers preserve delegates and self-dispatch
+    idx = pd.date_range("2020-01-01", periods=120, freq="h")
+    x = np.linspace(0.0, 6.0 * np.pi, len(idx))
+    df = pd.DataFrame({"ws": 3.0 + np.cos(x), "value": 15.0 + 2.0 * np.sin(x)}, index=idx)
+    wm = SeparableWorldModel(WorldModelConfig(met_interactions=False)).fit(df, "value", ["ws"])
+    seen_wm: list[str] = []
+    orig_names = wm._audit_met_names
+    orig_cols = wm._format_norm_cols
+
+    def _spy_names(frame: pd.DataFrame) -> list[str]:
+        seen_wm.append("names")
+        return orig_names(frame)
+
+    def _spy_cols(*args, **kwargs):
+        seen_wm.append("cols")
+        return orig_cols(*args, **kwargs)
+
+    monkeypatch.setattr(wm, "_audit_met_names", _spy_names)
+    monkeypatch.setattr(wm, "_format_norm_cols", _spy_cols)
+    wm.normalise(df, n_samples=4, paired=False, method="exact")
+    assert "names" in seen_wm and "cols" in seen_wm
