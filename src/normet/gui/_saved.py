@@ -186,7 +186,9 @@ class SavedResultsMixin(QMainWindow):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        if self.runner.submit(
+        prev_script = self._pending_script
+        self._pending_script = (calls, os.path.basename(path))
+        if not self.runner.submit(
             "session script",
             _script.run_script,
             self._script_result,
@@ -194,7 +196,7 @@ class SavedResultsMixin(QMainWindow):
             text,
             os.path.dirname(os.path.abspath(path)),
         ):
-            self._pending_script = (calls, os.path.basename(path))
+            self._pending_script = prev_script
 
     def _script_result(self, made: dict[str, Any]) -> None:
         self._script_done(made, *self._pending_script)

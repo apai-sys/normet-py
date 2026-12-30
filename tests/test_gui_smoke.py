@@ -1737,3 +1737,76 @@ def test_empty_state_cards_and_assistant_never_clip(qapp):
     finally:
         uilang.set_language("en")
         win.close()
+
+
+def test_inline_runner_callbacks_see_pending_state_before_submit_returns(qapp):
+    """Synchronous runner.submit (as in make_figures.py) must see _pending_features,
+    _trend_name/_trend_table, _events_spec, and SCM _last_design set before on_result runs."""
+    import numpy as np
+    import pandas as pd
+
+    from normet.gui.main_window import MainWindow
+    from normet.gui.scm_window import SCMWindow
+
+    win = MainWindow()
+    try:
+        idx = pd.date_range("2020-01-01", periods=48, freq="h")
+        df = pd.DataFrame(
+            {
+                "date": idx,
+                "NO2": 30.0 + np.sin(np.arange(48)),
+                "ws": 3.0 + np.cos(np.arange(48)),
+            }
+        )
+        win.df_raw = df
+        win.df_loaded = df.copy()
+        win.target_combo.clear()
+        win.target_combo.addItem("NO2")
+        win.feature_list.clear()
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QListWidgetItem
+
+        item = QListWidgetItem("ws")
+        item.setCheckState(Qt.CheckState.Checked)
+        win.feature_list.addItem(item)
+
+        seen_features: list[list[str]] = []
+        win._train_done = lambda _res: seen_features.append(list(win._pending_features))
+        win.runner.submit = lambda name, fn, on_result, on_error, *a, **k: (
+            on_result((df, object())) or True
+        )
+        win._run_train()
+        assert seen_features == [["ws"]]
+
+        win.model = object()
+        win.df_prep = df.set_index("date").assign(value=df["NO2"].to_numpy())
+        win.trained_features = ["ws"]
+        win.results["decompose"] = pd.DataFrame({"emi_total": df["NO2"].to_numpy()}, index=idx)
+
+        seen_trend: list[tuple] = []
+        win.trend_series.setCurrentText("emission part (emi_total)")
+        win.tre_segments.setValue(1)
+        win._trend_done = lambda _res: seen_trend.append((win._trend_name, win._trend_table))
+        win._run_trend()
+        assert len(seen_trend) == 1 and "emission part" in seen_trend[0][0]
+        assert seen_trend[0][1] is not None and seen_trend[0][1][1] == "emi_total"
+
+        win.events_series.setCurrentText("emission part (emi_total)")
+        seen_spec: list[tuple] = []
+        win._events_done = lambda _got: seen_spec.append(win._events_spec)
+        win._run_events()
+        assert len(seen_spec) == 1 and seen_spec[0][0] == win.events_method.currentText()
+    finally:
+        win.close()
+
+    scm = SCMWindow(parent=None)
+    try:
+        seen_design: list[dict] = []
+        scm.runner.submit = lambda name, fn, on_result, on_error, *a, **k: on_result(None) or True
+        design = {"treated_unit": "T", "donors": ["D1"]}
+        ok = scm._submit(
+            design, "fit", lambda: None, lambda _r: seen_design.append(scm._last_design)
+        )
+        assert ok and seen_design == [design]
+    finally:
+        scm.close()

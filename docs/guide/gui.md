@@ -21,6 +21,13 @@ build one locally with `packaging/macos/build_dmg.sh` (macOS) or
 The step-by-step manual with a screenshot of every panel is available as a PDF in
 English and Chinese (see {ref}`pdf-manuals`).
 
+```{note}
+On macOS 14.4+, `normet` also includes a macOS-native SwiftUI desktop app under
+[`native-mac/`](https://github.com/apai-sys/normet-py/blob/main/native-mac/README.md)
+that drives the exact same Python engine over a JSON-RPC bridge without requiring Qt
+(`native-mac/tools/build_app.sh` and `native-mac/tools/build_dmg.sh`).
+```
+
 ## Main window
 
 ![The main window after a normalisation run](../manual/figures/ui_normalise.png)

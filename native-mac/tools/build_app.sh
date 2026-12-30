@@ -52,6 +52,12 @@ rm -rf "$staged"
 mkdir -p "$staged/native-mac"
 ditto "$repo/src" "$staged/src"
 ditto "$repo/native-mac/bridge" "$staged/native-mac/bridge"
+mkdir -p "$staged/docs/manual"
+for _book in normet_manual.pdf normet_manual_zh.pdf; do
+    if [ -f "$repo/docs/manual/$_book" ]; then
+        cp "$repo/docs/manual/$_book" "$staged/docs/manual/$_book"
+    fi
+done
 cat > "$staged/engine-source.json" <<JSON
 {"source": "$repo", "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 JSON
@@ -65,8 +71,13 @@ if [ "$embed" = 1 ]; then
     mkdir -p "$engine"
     echo "== embedding the engine from $prefix"
     ditto "$repo/src" "$engine/src"
-    mkdir -p "$engine/native-mac"
+    mkdir -p "$engine/native-mac" "$engine/docs/manual"
     ditto "$repo/native-mac/bridge" "$engine/native-mac/bridge"
+    for _book in normet_manual.pdf normet_manual_zh.pdf; do
+        if [ -f "$repo/docs/manual/$_book" ]; then
+            cp "$repo/docs/manual/$_book" "$engine/docs/manual/$_book"
+        fi
+    done
     ditto "$prefix" "$engine/python"
     # The copied environment's editable install still names this checkout; point
     # it at the engine's own `src/` so the bundle never reads the build machine.

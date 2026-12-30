@@ -207,6 +207,8 @@ class TrainRunMixin(Qw.QMainWindow):
         if backend == _chronos.BACKEND:
             self._run_load_chronos(target, features)
             return
+        prev_pending = self._pending_features
+        self._pending_features = features
         if not self.runner.submit(
             f"train ({backend})",
             build_model,
@@ -223,8 +225,8 @@ class TrainRunMixin(Qw.QMainWindow):
             n_cores=self._n_cores(self.train_cores),
             verbose=True,
         ):
+            self._pending_features = prev_pending
             return
-        self._pending_features = features
         if backend == "flaml":
             self.task_clock.expect(flaml_search_seconds(self.budget_spin.value(), len(self.df_raw)))
 
@@ -238,6 +240,8 @@ class TrainRunMixin(Qw.QMainWindow):
                 actions=(("Met only", self._check_met_only),),
             )
             return
+        prev_pending = self._pending_features
+        self._pending_features = features
         if self.runner.submit(
             f"load ({_chronos.BACKEND})",
             _chronos.load_estimator,
@@ -249,8 +253,9 @@ class TrainRunMixin(Qw.QMainWindow):
             met,
             self._selected_device(),
         ):
-            self._pending_features = features
             self.statusBar().showMessage("Loading Chronos — first run downloads the checkpoint…")
+        else:
+            self._pending_features = prev_pending
 
     def _render_chronos_model_tab(self) -> None:
         import matplotlib.pyplot as plt
@@ -636,6 +641,8 @@ class TrainRunMixin(Qw.QMainWindow):
         ):
             return
         features = self._selected_features()
+        prev_pending = self._pending_features
+        self._pending_features = features
         if self.runner.submit(
             f"load ({_chronos.BACKEND})",
             _chronos.load_saved_session,
@@ -647,5 +654,6 @@ class TrainRunMixin(Qw.QMainWindow):
             chosen,
             self._selected_device(),
         ):
-            self._pending_features = features
             self.statusBar().showMessage(f"Loading Chronos checkpoint from {chosen}…")
+        else:
+            self._pending_features = prev_pending

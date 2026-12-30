@@ -207,6 +207,11 @@
 （PyMC）和 MCP 服务器。窗口里它们的选项呈灰色，工具提示会说明缺什么；要用，请从 PyPI 安装
 带相应扩展的 \nm{}（见下文）。
 
+在 macOS~14.4+ 上，仓库还提供原生 SwiftUI 前端（\code{native-mac/}），可通过
+\code{native-mac/tools/build\_app.sh --embed-engine} 与
+\code{native-mac/tools/build\_dmg.sh} 打成自包含的 \code{Normet-0.4.0.dmg}；它通过 JSON-RPC
+桥接驱动同一套 Python 引擎，不依赖 Qt。
+
 \section{Windows 和 Linux}
 Windows 上运行 \code{normet-setup-0.4.0.exe}。这是一个 Inno~Setup 安装向导，会添加开始菜单
 快捷方式和可选的桌面快捷方式。安装程序未签名，首次运行时 SmartScreen 会显示\emph{Windows 已
@@ -897,16 +902,17 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 \chapter{入门}\label{ch:start}
 
 \section{打开表格之前的窗口}
-\nm{} 启动时停在\tab{数据}标签页，什么数据都还没载入（图~\ref{fig:welcome}）。参数面板收着，
-助手（第\ref{ch:assistant}章）在结果旁边打开。操作栏上的\emph{展开面板}或 Ctrl+B 展开参数
-面板；\tab{视图 $\rightarrow$ 助手}把助手关掉。\emph{从时间序列开始}下面有两个按钮——
+\nm{} 启动时停在\tab{数据}标签页，什么数据都还没载入（图~\ref{fig:welcome}），左侧展开参数
+面板，助手（第\ref{ch:assistant}章）默认收起。操作栏上的\emph{折叠面板}或 Ctrl+B 收起参数
+面板；操作栏上的\emph{助手}（或\tab{视图 $\rightarrow$ 助手}）在结果旁边打开助手。\emph{从时间序列开始}下面有两个按钮——
 \emph{打开数据…}和\emph{询问助手}——再往下是几张入口卡片：示例；最近打开的五张表（各附
 文件夹、大小和最后修改日期，之后被挪过地方的会变灰）；还有两处不用自备文件就能拿数据的地方
 ——数据工作室和传输工作室。没内容可列的卡片会省略。把表格文件（第~\ref{sec:input}~节）拖到
 窗口任意位置就能打开。
 
-\screenshot{ui_welcome.png}{启动时的窗口：\tab{数据}标签页上的欢迎页，标签页上方是操作栏
-（第一个按钮为\emph{展开面板}），右侧是助手，底部是日志。参数面板收着，需要时再展开。}{fig:welcome}
+\screenshot{ui_welcome.png}{启动时的窗口：左侧是\tab{数据}参数面板，右侧是\tab{数据}标签页上的
+欢迎页，标签页上方是操作栏（\emph{折叠面板}、\emph{获取数据}、\emph{传输工作室}、
+\emph{SCM 工作室}、\emph{导出}与\emph{助手}）。}{fig:welcome}
 
 \section{示例}\label{sec:examples}
 示例在\tab{文件 $\rightarrow$ 载入示例}和欢迎页的\emph{示例}卡片上；打开任一示例时，目标和
@@ -1219,8 +1225,8 @@ CRPS 就是绝对误差，所以这就是点预测在连续分级概率评分（
 预报算得出自己的 CRPS：低于这个参考值说明这份分布值得带，高于它则比只报中位数还差。
 
 \screenshot{ui_model.png}{用 FLAML（LightGBM，30 次搜索，随机划分）训练 MY1：在 1,448 个
-留出小时上 $R^2 = 0.896$、RMSE $= 8.16$~\ugm{}，而在 4,345 个训练小时上 $R^2 = 0.992$。
-风向风速、边界层高度和相对湿度承担了最多的分裂。}{fig:model}
+留出小时上 $R^2 = 0.889$、RMSE $= 8.41$~\ugm{}，而在 4,345 个训练小时上 $R^2 = 0.985$。
+风向风速、边界层高度和时间（\code{date\_unix}）承担了最多的分裂。}{fig:model}
 
 提升树在训练行上总比在留出行上拟合得好，这在意料之中，本身不是问题；留出集上拟合差才是
 问题。拿一般或差的模型去归一化之前，先试试更多预测变量、更多搜索次数或更多估计器。归一化
@@ -1307,19 +1313,19 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 
 图上方一行给出时刻数、天气是怎么求平均的——对每一行精确求平均、在分层和锚点行上求平均，
 或蒙特卡洛抽样次数，按运行自己的记录——重采样变量数，以及整条记录上归一化 $-$ 观测的均值：
-这里是 $-0.60$~\ugm{}，跟封控造成的下降比很小，八个月下来天气的影响大致相互抵消。月均值把图里的故事讲了出来：
+这里是 $-0.41$~\ugm{}，跟封控造成的下降比很小，八个月下来天气的影响大致相互抵消。月均值把图里的故事讲了出来：
 \begin{center}\small
 \begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
 \NOtwo{}（\ugm{}） & 1 月 & 2 月 & 3 月 & 4 月 & 5 月 & 6 月 & 7 月 & 8 月 \\
 \midrule
 观测     & 60.3 & 65.2 & 51.7 & 34.5 & 30.7 & 35.1 & 31.6 & 36.6 \\
-归一化   & 59.2 & 64.5 & 53.2 & 33.8 & 31.9 & 32.2 & 32.0 & 34.0 \\
+归一化   & 59.9 & 65.7 & 53.7 & 33.8 & 32.0 & 32.2 & 31.6 & 33.4 \\
 \bottomrule
 \end{tabular}
 \end{center}
-2 月到 4 月，归一化序列降了 30.7~\ugm{}（48\,\%），和观测降得一样多：春季这场下降，
-全都不是天气造成的。3 月的天气比常年干净（观测比归一化低 1.5），6 月和 8 月则更脏。
+2 月到 4 月，归一化序列降了 31.9~\ugm{}（49\,\%），和观测降得一样多：春季这场下降，
+全都不是天气造成的。3 月的天气比常年干净（观测比归一化低 2.0），6 月和 8 月则更脏。
 
 \note{用 Chronos 的 \code{deweather} 方法时，每一行都是外推结果：第一周在时间反转的记录上反向预测，其余正向外推。只有用 \code{head="observed"} 得到的结果才带观测值填的行；
 这时图上用灰色阴影标出，图下方一行说明有多少行，均值只在其余行上算。走 \code{icn} 时双向
@@ -1340,10 +1346,10 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 振荡曲线。
 
 \screenshot{ui_decompose_emission.png}{MY1 的排放分解（每次归一化都确定性地对天气取平均，
-不做抽样；基准 43.13~\ugm{}）。封控同时表现为趋势（$\sigma = 11.85$）和季节分量
-（$\sigma = 2.46$）里的台阶：一次性事件不是季节，而记录太短，分不开二者。趋势是最大的
-分量，其次是日变化（右，$\sigma = 9.70$）：05:00 前低，工作时间高，离散度大是因为它在
-封控后减弱了，跟早晚高峰的交通一样；星期循环（$\sigma = 3.58$）周末下降。短期分量是平的：
+不做抽样；基准 43.11~\ugm{}）。在时间分块交叉验证调参下，封控台阶干净地落在趋势分量
+（$\sigma = 14.63$）中，而不再渗入季节分量（$\sigma = 0.07$）。趋势是最大的
+分量，其次是日变化（右，$\sigma = 10.34$）：05:00 前低，工作时间高，离散度大是因为它在
+封控后减弱了，跟早晚高峰的交通一样；星期循环（$\sigma = 3.44$）周末下降。短期分量是平的：
 它是全部重采样那次运行围绕自身均值的离散，而不抽样的平均没有这种离散。}{fig:emission}
 
 \section{按变量：气象分解}
@@ -1366,9 +1372,9 @@ Grabisch--Roubens 指数——标准引擎在 Shapley 归因下、ICN 引擎从�
 部分）旁边给出它们 $\sigma$ 的排序（图~\ref{fig:metdecomp}）。
 
 \screenshot{ui_decompose_met.png}{MY1 的天气影响（观测 $-$ 归一化，
-$\sigma = 16.66$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分组：风（\code{ws}、
-\code{wd}；$\sigma = 10.00$）、热力（\code{temp}、\code{RH}；4.75）、混合（\code{blh}、
-\code{atmos\_pres}；4.84）和天空（\code{tcc}、\code{tp}、\code{ssrd}；3.64）。}{fig:metdecomp}
+$\sigma = 16.65$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分组：风（\code{ws}、
+\code{wd}；$\sigma = 9.90$）、热力（\code{temp}、\code{RH}；5.09）、混合（\code{blh}、
+\code{atmos\_pres}；5.25）和天空（\code{tcc}、\code{tp}、\code{ssrd}；3.39）。}{fig:metdecomp}
 
 顺序归因下分解跑 $k+1$ 次归一化，Shapley 下跑 $2^k$ 次，开销随变量数涨得很快。用训练好的
 模型时，每一次都像默认的归一化那样对天气求平均——精确地或在分层上——不做抽样，所以只有在
@@ -1406,10 +1412,10 @@ Chronos 的标准引擎上——唯一会抽样的分解——方框里才有\em
 它的 Theil--Sen 直线，两个 p 值——经典的 Mann--Kendall p 值，以及因记录自相关而给出的块
 自助法 p 值——图上方的评估结论说明该引哪一个。}{fig:trend}
 
-\screenshot{ui_trend_breaks.png}{段数 2、对 MY1 分离出的长期趋势做分段拟合：搜索在 2020-03-18 20:00（2020-03-23
-封控的前奏）找到断点——相对单段的 SSE 下降 95.4\,\%，搜索的块自助法 p 为 0.005（1000 次重采样，
-块长 485），要引用的是它。第 1 段每天上升 $+0.0537$（95\,\% [0.0514, 0.0563]），第 2 段转为每天
-$-0.0053$（95\,\% [$-0.0058$, $-0.0047$]）——从每年 $+19.6$ 变成每年 $-1.9$。图上方的评估结论和每段一行的表格，就是\tab{趋势}标签页的内容。}{fig:trend_breaks}
+\screenshot{ui_trend_breaks.png}{段数 2、对 MY1 分离出的长期趋势做分段拟合：搜索在 2020-03-18 18:00（2020-03-23
+封控的前奏）找到断点——相对单段的 SSE 下降 94.6\,\%，搜索的块自助法 p 为 0.001（1000 次重采样，
+块长 280），要引用的是它。第 1 段每天上升 $+0.1115$（95\,\% [0.1051, 0.1169]），第 2 段转为每天
+$-0.0129$（95\,\% [$-0.0138$, $-0.0122$]）——从每年 $+40.7$ 变成每年 $-4.7$。图上方的评估结论和每段一行的表格，就是\tab{趋势}标签页的内容。}{fig:trend_breaks}
 
 \section{事件与异常}\label{sec:eventsui}
 和趋势并列的另一个问题：这条记录要往哪儿去是一回事，里面\emph{发生了什么}是另一回事。
@@ -1432,8 +1438,8 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 
 \screenshot{ui_events.png}{MY1 排放分量（第~\ref{sec:emission}~节）的\tab{事件}标签页：每个
 时刻的 iqr 分数，$k=2$ 阈值画成一条线——方框默认的 $k=3$ 在这条去气象化序列上一个窗口都标
-不出，所以取 2 作为第一个能标出的值——被标记的 42 个窗口打着阴影（占记录的 5.9\,\%），
-图上方是按最高分排序的窗口表，最高分 2.45。阴影恰好是曲线越过那条线的地方。中位数和 IQR
+不出，所以取 2 作为第一个能标出的值——被标记的 46 个窗口打着阴影（占记录的 6.7\,\%），
+图上方是按最高分排序的窗口表，最高分 2.40。阴影恰好是曲线越过那条线的地方。中位数和 IQR
 取自整条记录，而它八个月里有五个月在封控之后，所以突出来的是封控前的工作日：被标记的窗口
 都是 1 月 20 日到 3 月 17 日之间工作日的白天时段，表顶是 2020-03-04 07:00--19:00，十二步。}{fig:events}
 
@@ -1460,7 +1466,7 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 一小时。
 
 \screenshot{ui_uncertainty.png}{MY1 逐时刻离散度的来源分摊：堆叠带（气象重采样、模型形式、
-交互）的中位总方差为 137.0 (\ugm{})$^{2}$，图上方的结论说明它去了哪里——95\,\% 气象重采样、
+交互）的中位总方差为 125.4 (\ugm{})$^{2}$，图上方的结论说明它去了哪里——95\,\% 气象重采样、
 4\,\% 交互、1\,\% 模型形式（三个成员共享 50 次抽样，lightgbm）。比这个区间还小的效果，模型
 形式丝毫不能把它从天气里区分出来。}{fig:uncertainty}
 
@@ -1487,7 +1493,7 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 
 \screenshot{ui_multiscale.png}{MY1 在 14、60 和 120~天下的多尺度分解（默认的 365 天比这条
 八个月的记录还长）：分别 77、13 和 5 个窗口。天气尺度频带承载最多（$D_\text{fast}$，
-$\sigma = 2.60$），其次是季节内（1.06）和慢频带（0.88）。}{fig:multiscale}
+$\sigma = 2.71$），其次是季节内（1.15）和慢频带（0.94）。}{fig:multiscale}
 
 % ============================ 10. PDP =========================================
 \chapter{部分依赖}\label{ch:pdp}
@@ -2084,6 +2090,13 @@ normet do-all site.csv --target PM2.5 --engine chronos \
     --covariates t2m,blh,u10,v10 --out dw.csv
 normet do-all site.csv --target PM2.5 --engine chronos --chronos-mode icn \
     --covariates t2m,blh,u10,v10 --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
+normet do-all site.csv --target NO2 --engine tree --climate dual_penalty \
+    --static-start 2016-01-01 --static-end 2018-12-31 --shifting-years 1 \
+    --covariates ws,wd,t2m,blh,date_unix,day_julian,weekday,hour --out dual.csv
+normet do-all site.csv --target NO2 --engine shock_ssm --met-head tree \
+    --covariates ws,wd,t2m,blh --events-out shocks.csv --out shock_ssm.csv
+normet do-all site.csv --target PM2.5 --engine iv \
+    --synoptic z500,omega500,ssrdc --feedback-vars blh,t2m --out iv.csv
 normet report my1_run.joblib --out my1_report.html
 normet analyse decompose my1.csv --target NO2 --covariates ... --method emission --out emi.csv
 normet analyse shapley site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \

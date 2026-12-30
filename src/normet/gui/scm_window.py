@@ -875,9 +875,12 @@ class SCMWindow(Qw.QMainWindow):
 
     def _submit(self, design: dict, name: str, job: Any, done: Any) -> bool:
         """Start *job* on *design*; its result is read with that design, not the panel's."""
-        if not self.runner.submit(name, job, done, self._show_error):
-            return False
+        prev_design = getattr(self, "_last_design", None)
         self._last_design = design
+        if not self.runner.submit(name, job, done, self._show_error):
+            if prev_design is not None:
+                self._last_design = prev_design
+            return False
         return True
 
     def _refit_design(self) -> dict | None:
@@ -1545,7 +1548,9 @@ class SCMWindow(Qw.QMainWindow):
             Qw.QMessageBox.information(self, "No treated unit", "Pick the treated unit.")
             return
         cutoff = self.cutoff_edit.date().toString("yyyy-MM-dd")
-        if self.runner.submit(
+        prev_sim = getattr(self, "_similarity_for", None)
+        self._similarity_for = (treated, cutoff)
+        submitted = self.runner.submit(
             "donor similarity (chronos)",
             _chronos.donor_similarity,
             self._similarity_done,
@@ -1556,8 +1561,9 @@ class SCMWindow(Qw.QMainWindow):
             self.outcome_combo.currentText(),
             treated,
             cutoff,
-        ):
-            self._similarity_for = (treated, cutoff)
+        )
+        if not submitted and prev_sim is not None:
+            self._similarity_for = prev_sim
 
     def _similarity_done(self, sim: pd.DataFrame) -> None:
         import matplotlib.pyplot as plt
@@ -1620,7 +1626,9 @@ class SCMWindow(Qw.QMainWindow):
             set(donors),
         )
         weights = self.result.get("weights") if same and isinstance(self.result, dict) else None
-        if self.runner.submit(
+        prev_spatial = getattr(self, "_spatial_for", None)
+        self._spatial_for = treated
+        submitted = self.runner.submit(
             "donor spatial layout",
             donor_layout,
             self._spatial_done,
@@ -1632,8 +1640,9 @@ class SCMWindow(Qw.QMainWindow):
             lat_col,
             lon_col,
             weights,
-        ):
-            self._spatial_for = treated
+        )
+        if not submitted and prev_spatial is not None:
+            self._spatial_for = prev_spatial
 
     def _spatial_done(self, payload: tuple[pd.DataFrame, dict]) -> None:
         import matplotlib.pyplot as plt

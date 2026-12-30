@@ -6,7 +6,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [0.4.0] — 2026-12-29
+## [0.4.0] — 2026-12-30
 
 ### Added
 
@@ -19,17 +19,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   falling back silently.
 - **Aerosol–BLH feedback audit & exogenous IV normalisation (`normet.analysis.feedback`).**
   Added `audit_aerosol_feedback` and `normalise_exogenous_iv` (`normet audit
-  feedback`, `normet do-all --engine iv`, MCP `audit_feedback`) with weak-IV,
+  feedback`, `normet do-all --engine iv`, MCP `normet_audit_feedback`) with weak-IV,
   exclusion, and partial-identification bounds for Trap 3 aerosol–boundary-layer
   coupling.
 - **Dual-baseline climate penalty & distributional tail standardisation (`normet.analysis.climate_extremes`).**
-  Added `climate_penalty_normalise` (folded into `normet do-all --climate
-  dual_penalty`) and `tail_extremes_normalise` (`normet analyse tails`, MCP
-  `start_tail_extremes`) for static vs shifting reference climates and WHO/NAAQS
-  exceedance probabilities.
+  Added `decompose_climate_penalty` (folded into `normet do-all --climate
+  dual_penalty`) and `normalise_distributional_tails` (`normet analyse tails`,
+  MCP `normet_tail_extremes`) for static vs shifting reference climates and
+  WHO/NAAQS exceedance probabilities.
 - **Sparse emission-shock state-space world model (`normet.world_model.shock_ssm`).**
   Added `ShockSSMWorldModel` with banded ADMM inversion (`normet do-all --engine
-  shock_ssm`, MCP `start_do_all(engine="shock_ssm")`) separating meteorology,
+  shock_ssm`, MCP `normet_start_do_all(engine="shock_ssm")`) separating meteorology,
   smooth drift, and sparse step/pulse shocks.
 - **Mechanism benchmarks F7–F10 & paired CTM OSSE scoring (`normet.eval.osse`).**
   Extended synthetic benchmarks to cover aerosol feedback, shifting climate
@@ -47,18 +47,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   predictor order and marks inferred roles. Conflicting options and unsupported
   climate modes raise `ConfigError` before a run.
 - **Unified Chronos run specification (`ChronosRunSpec`).** Python (`do_all`,
-  `do_all_multisite`, `decompose`), CLI (`normet deweather`, `normet do-all`),
-  Qt GUI, and MCP (`start_deweather`) now resolve Chronos/ICN settings through
-  `normet.foundation.resolve_chronos_run_spec`, enforcing explicit task regimes
-  (`historical_deweather`, `origin_forecast`, `pre_intervention_frozen` with
-  `freeze_at`) and rejecting conflicting method, pool or transform options with `ConfigError`.
-- **Chronos & draw-bank provenance manifests.** `normet deweather`, Chronos
-  `normet do-all`, and `ICNDrawBank.save` now publish atomic, SHA-256
-  checksummed `.provenance.json` manifests (recording model identity/revision,
-  input roles, pool metadata, design, and anchor/support diagnostics) verified
-  by `ICNDrawBank.load` and `normet inspect-run`.
+  `do_all_multisite`, `decompose`), CLI (`normet do-all --engine chronos`),
+  Qt GUI, and MCP (`normet_start_do_all(..., engine="chronos")`) now resolve
+  Chronos/ICN settings through `normet.foundation.resolve_chronos_run_spec`,
+  enforcing explicit task regimes (`historical_deweather`, `origin_forecast`,
+  `pre_intervention_frozen` with `freeze_at`) and rejecting conflicting method,
+  pool or transform options with `ConfigError`.
+- **Chronos & draw-bank provenance manifests.** Chronos
+  `normet do-all --engine chronos` and `ICNDrawBank.save` now publish atomic,
+  SHA-256 checksummed `.provenance.json` manifests (recording model
+  identity/revision, input roles, pool metadata, design, and anchor/support
+  diagnostics) verified by `ICNDrawBank.load` and `normet lab inspect-run`.
 - **Recoverable outputs.** Run archives and CLI normalisation tables now
-  have checksummed manifests. Use `normet inspect-run` or `nm.inspect_run`
+  have checksummed manifests. Use `normet lab inspect-run` or `nm.inspect_run`
   to verify them without unpickling. Writers stage files locally, serialize
   publication and recover interrupted replacements.
 - **Station retries.** A trusted `checkpoint_dir` enables verified per-site
@@ -76,11 +77,25 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `world-model`, `shock-ssm`, `normalise-iv`, and `climate-penalty` commands
   (now `normet do-all --engine ...` / `--climate dual_penalty`) and dropped the
   `quantized` integration alias from CLI and MCP.
-- **Native macOS Swift app & bridge aligned to the 0.4.0 CLI.** Migrated the
-  Swift app (`AppModel`, `CommandPalette`, `SelfTest`, `WorkflowPanels`) to emit
-  native grouped CLI commands directly, removed the legacy translation shim from
-  `native-mac/bridge/normet_bridge.py`, and aligned `info.commands` 1:1 with the
-  Click CLI (57 commands).
+- **Native macOS Swift app & bridge aligned to the 0.4.0 CLI and decoupled from Qt.**
+  Migrated the Swift app (`AppModel`, `CommandPalette`, `SelfTest`,
+  `WorkflowPanels`) to emit native grouped CLI commands directly, removed the
+  legacy translation shim from `native-mac/bridge/normet_bridge.py`, aligned
+  `info.commands` 1:1 with the Click CLI (54 leaf commands), and decoupled
+  `native-mac/bridge/normet_assistant.py` from `normet.gui` and `PySide6` by
+  moving headless CLI-agent orchestration to `normet.agent.assistant_cli` and
+  pure-Python command-log/session helpers to `normet.reporting.commandlog`.
+- **Tightened public API, MCP surface, and module architecture.** Curated
+  top-level exports (`__all__`: 93 → 67; lazy `_EXPORTS`: 324 → 251), unified
+  five redundant `start_*` MCP tools into `normet_start_do_all` (37 registered
+  MCP tools; 14 core tools), dropped the experimental L5 autonomous-lab
+  orchestrator and `pipeline.autopilot` (keeping deterministic
+  `normet_epistemic_audit`, `normet_export_capsule`, and
+  `normet_verify_capsule`), relocated `foundation.forecast_replay` to
+  `eval.forecast_replay`, `eval.vintage`, and `core.conformal`, and split four
+  >2,000-line modules (`foundation/operators.py`, `world_model/latent_wm.py`,
+  `foundation/estimator.py`, `gui/assistant.py`) into focused internal
+  submodules with zero API breakage.
 - **LightGBM tunes on folds that are contiguous in time.** `cv_strategy` defaults to `"auto"`:
   blocked folds one day apart where the rows carry dates, random ones otherwise. Neighbouring
   hours used to sit on both sides of a fold, so the search favoured trees that memorise the
@@ -108,7 +123,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Breaking: ICN results always hold both estimates.** `estimate="paired"` used to put the
   paired estimate in `normalised` and `qNNN`, and the command line and the GUI wrote no other
   sign of it. `normalised` is now always the level and `paired`, with `paired_qNNN`, the
-  event-preserving estimate, in `do_all`, `do_all_multisite`, `normet deweather`, the MCP tool
+  event-preserving estimate, in `do_all`, `do_all_multisite`,
+  `normet do-all --engine chronos`, the MCP tool
   and both desktop apps. The option is gone from all of them, and from
   `ICNResult.to_normet_frame`: passing it to the first three is an error that names the
   `paired` column. Runs that did not set it keep their numbers and gain columns. In a

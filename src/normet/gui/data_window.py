@@ -344,7 +344,9 @@ class DataWindow(Qw.QMainWindow):
                 "OpenAQ needs a free API key — paste one above or set OPENAQ_API_KEY. Register at https://explore.openaq.org/register.",
             )
             return
-        if self.runner.submit(
+        prev_asked = getattr(self, "_asked_of", None)
+        self._asked_of = (prov, src, country)
+        submitted = self.runner.submit(
             "find stations",
             _find_stations,
             self._stations_done,
@@ -354,8 +356,9 @@ class DataWindow(Qw.QMainWindow):
             country,
             pollutants,
             key,
-        ):
-            self._asked_of = (prov, src, country)
+        )
+        if not submitted and prev_asked is not None:
+            self._asked_of = prev_asked
 
     def _stations_done(self, df: pd.DataFrame) -> None:
         self.stations, self._stations_from = df, self._asked_of

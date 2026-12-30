@@ -52,6 +52,12 @@ it will commit the project to API stability for downstream users.
 | ✅ | Donor spatial diagnostics: per-donor distance, bearing and sector; the pool's centroid and sector coverage |
 | ✅ | Staggered adoption `run_scm_staggered`, per-unit placebo p-values and the cross-unit permutation test |
 | ✅ | numpy 2.x and Python 3.13 support: the `numpy<2.0` / `pyarrow<26` pins are lifted and the CI matrix spans 3.10–3.13 |
+| ✅ | Unified three-axis `do_all` (`engine`, `integration`, `climate`) and 13-entry grouped CLI (54 leaf commands) |
+| ✅ | Acyclic package architecture DAG and unified `CounterfactualEngine` protocol |
+| ✅ | Separable latent atmospheric world model (`SeparableWorldModel`) and sparse emission-shock state-space model (`ShockSSMWorldModel`) |
+| ✅ | Dual-baseline climate penalty (`decompose_climate_penalty`), distributional tail standardisation (`normalise_distributional_tails`), and Trap 3 aerosol–BLH feedback audit / exogenous IV (`audit_aerosol_feedback`, `normalise_exogenous_iv`) |
+| ✅ | Multi-site `AtmosphericDataset`, ERA5 synoptic & BLH profiler loaders, and native macOS SwiftUI desktop app (decoupled from PySide6) |
+| ✅ | 37-tool MCP server (`normet-mcp`, 14-tool `core` profile) with deterministic `normet_epistemic_audit` and SHA-256 scientific capsules |
 
 ## Open
 

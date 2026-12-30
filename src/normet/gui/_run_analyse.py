@@ -1268,6 +1268,14 @@ class AnalyseRunMixin(QMainWindow):
 
         frame, column, name, period, note = got
         segmented, aggregate = self.tre_segments.value() > 1, self.tre_aggregate.currentText()
+        prev_trend = (
+            self._trend_note,
+            self._trend_name,
+            getattr(self, "_trend_segmented", False),
+            self._trend_table,
+        )
+        self._trend_note, self._trend_name, self._trend_segmented = note, name, segmented
+        self._trend_table = (frame, column, aggregate)
         if segmented:
             ok = self.runner.submit(
                 "trend (segmented)",
@@ -1300,9 +1308,10 @@ class AnalyseRunMixin(QMainWindow):
                 bootstrap_scheme=self.tre_bootstrap.currentText(),
                 replicate_estimator=self.tre_estimator.currentText(),
             )
-        if ok:
-            self._trend_note, self._trend_name, self._trend_segmented = note, name, segmented
-            self._trend_table = (frame, column, aggregate)
+        if not ok:
+            self._trend_note, self._trend_name, self._trend_segmented, self._trend_table = (
+                prev_trend
+            )
 
     def _finish_trend(self, result: Any, *, segmented: bool) -> None:
         from . import _trend
@@ -1469,7 +1478,9 @@ class AnalyseRunMixin(QMainWindow):
             else S.formula(self._model_target())
         )
         k, min_len = self.events_k.value(), self.events_min_len.value()
-        if self.runner.submit(
+        prev_spec = getattr(self, "_events_spec", None)
+        self._events_spec = (method, k, min_len, name)
+        submitted = self.runner.submit(
             f"events ({method})",
             events_call,
             self._events_done,
@@ -1480,8 +1491,9 @@ class AnalyseRunMixin(QMainWindow):
             k=k,
             min_length=min_len,
             seed=self.seed_spin.value(),
-        ):
-            self._events_spec = (method, k, min_len, name)
+        )
+        if not submitted and prev_spec is not None:
+            self._events_spec = prev_spec
 
     def _events_done(self, got: tuple[pd.Series, pd.DataFrame]) -> None:
         scores, events = got

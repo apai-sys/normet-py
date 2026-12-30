@@ -141,10 +141,13 @@ def main_figures(app):
 
     win = main_window()
     print("welcome")
-    # As the app opens: the panel folded, the Assistant beside the results. The steps
-    # below are shown with the panel out and the Assistant closed, so their settings
-    # are in view.
+    # As the app opens: the Data parameter panel on the left, the welcome cards on
+    # the Data tab, and the Assistant hidden until requested. Reset the active page
+    # explicitly so macOS QSettings (CFPreferences) cannot carry a page over from an
+    # earlier session.
     win.start_layout()
+    win.show_panel_page("Data")
+    win.tabs.setCurrentIndex(0)
     grab(win, "ui_welcome.png")
     win.toggle_panel(True)
     win.assistant.hide()

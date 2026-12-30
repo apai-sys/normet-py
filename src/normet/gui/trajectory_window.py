@@ -1004,13 +1004,15 @@ class TrajectoryWindow(Qw.QMainWindow):
                 (pd.concat(frames) if len(frames) > 1 else frames[0]) if frames else pd.DataFrame()
             )
 
-        if self.runner.submit(
+        prev_stop = getattr(self, "_hysplit_stop", None)
+        self._hysplit_stop = stop
+        if not self.runner.submit(
             f"run HYSPLIT back-trajectories ({len(receptors)} site(s), {len(times)} time(s))",
             job,
             self._show_features,
             self._show_error,
         ):
-            self._hysplit_stop = stop
+            self._hysplit_stop = prev_stop
 
     def _pick_target_frame(self) -> tuple[pd.DataFrame, str, str] | None:
         if (main := self._main) is None:

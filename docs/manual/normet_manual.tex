@@ -244,6 +244,12 @@ about a gigabyte on its own), the Bayesian SCM backend (PyMC) or the MCP server.
 options are greyed out in the window, with a tooltip naming what is missing; install
 \nm{} from PyPI with the extra to use them (below).
 
+On macOS~14.4+, the repository also provides a native SwiftUI front end
+(\code{native-mac/}) packaged as a self-contained \code{Normet-0.4.0.dmg} via
+\code{native-mac/tools/build\_app.sh --embed-engine} and
+\code{native-mac/tools/build\_dmg.sh}; it drives the exact same Python engine over a
+JSON-RPC bridge without requiring Qt.
+
 \section{Windows and Linux}
 On Windows run \code{normet-setup-0.4.0.exe}, an Inno~Setup wizard that adds Start-menu
 and optional desktop shortcuts. The installer is unsigned, so SmartScreen shows
@@ -1172,9 +1178,10 @@ trend read from it inherits that.
 
 \section{The window before a table is open}
 \nm{} opens on its \tab{Data} tab with nothing loaded (Figure~\ref{fig:welcome}), the
-parameter panel folded away and the Assistant (Chapter~\ref{ch:assistant}) open beside the
-results. \emph{Expand Panel} on the action bar, or Ctrl+B, brings the panel out;
-\tab{View $\rightarrow$ Assistant} closes the Assistant. Under
+parameter panel open on the left and the Assistant (Chapter~\ref{ch:assistant}) closed
+until requested. \emph{Collapse Panel} on the action bar, or Ctrl+B, folds the panel
+away; \emph{Assistant} on the action bar (or \tab{View $\rightarrow$ Assistant}) opens
+the Assistant beside the results. Under
 \emph{Start with a time series} are two buttons --- \emph{Open Data\ldots} and \emph{Ask
 the Assistant} --- and cards for the ways in: the examples, the
 five tables opened most recently (each with its folder, size and the date it last
@@ -1183,9 +1190,10 @@ without a file of your own, the Data Studio and the Transport Studio. A card wit
 to list is left out. Dropping a table file (Section~\ref{sec:input}) anywhere on the
 window opens it.
 
-\screenshot{ui_welcome.png}{The window as it opens: the welcome on the \tab{Data} tab, the
-action bar above the tabs (\emph{Expand Panel} first), the Assistant on the right and the
-log at the bottom. The parameter panel is folded away until it is needed.}{fig:welcome}
+\screenshot{ui_welcome.png}{The window as it opens: the \tab{Data} parameter panel on the
+left, the welcome cards on the \tab{Data} tab, and the action bar above the tabs
+(\emph{Collapse Panel}, \emph{Get data}, \emph{Transport Studio}, \emph{SCM Studio},
+\emph{Export}, and \emph{Assistant}).}{fig:welcome}
 
 \section{The examples}\label{sec:examples}
 The examples are under \tab{File $\rightarrow$ Load Example} and on the
@@ -1574,9 +1582,9 @@ spread scores its own CRPS; below this reference the spread is worth carrying, a
 the band is worse than forecasting the median alone.
 
 \screenshot{ui_model.png}{MY1 trained with FLAML (LightGBM, 30 search trials, random
-split): on the 1,448 held-out hours $R^2 = 0.896$ and RMSE $= 8.16$~\ugm{}, against
-$R^2 = 0.992$ on the 4,345 training hours. Wind direction and speed, the boundary-layer
-height and relative humidity carry the most splits.}{fig:model}
+split): on the 1,448 held-out hours $R^2 = 0.889$ and RMSE $= 8.41$~\ugm{}, against
+$R^2 = 0.985$ on the 4,345 training hours. Wind direction and speed, the boundary-layer
+height and time (\code{date\_unix}) carry the most splits.}{fig:model}
 
 A fit on the training rows much better than on the held-out rows is expected of boosted
 trees and is not by itself a problem; a poor held-out fit is. Before normalising with a
@@ -1695,7 +1703,7 @@ calendar is held at its observed values --- with less of the observed series' sp
 The line above the figure gives the number of timestamps, how the weather was averaged
 --- exactly over every row, over strata and anchor rows, or the number of Monte-Carlo
 draws, as the run recorded it --- and the resampled variables, and the mean of
-normalised $-$ observed over the record: here $-0.60$~\ugm{}, small beside the drop the
+normalised $-$ observed over the record: here $-0.41$~\ugm{}, small beside the drop the
 lockdown made, since over eight months the weather largely averages out. The monthly means tell the story the figure shows:
 \begin{center}\small
 \begin{tabular}{@{}lrrrrrrrr@{}}
@@ -1703,13 +1711,13 @@ lockdown made, since over eight months the weather largely averages out. The mon
 \NOtwo{} (\ugm{}) & Jan & Feb & Mar & Apr & May & Jun & Jul & Aug \\
 \midrule
 observed   & 60.3 & 65.2 & 51.7 & 34.5 & 30.7 & 35.1 & 31.6 & 36.6 \\
-normalised & 59.2 & 64.5 & 53.2 & 33.8 & 31.9 & 32.2 & 32.0 & 34.0 \\
+normalised & 59.9 & 65.7 & 53.7 & 33.8 & 32.0 & 32.2 & 31.6 & 33.4 \\
 \bottomrule
 \end{tabular}
 \end{center}
-From February to April the normalised series falls by 30.7~\ugm{} (48\,\%), as much as
+From February to April the normalised series falls by 31.9~\ugm{} (49\,\%), as much as
 the observed: none of the spring drop was the weather. In March the weather was cleaner
-than usual (observed 1.5 below normalised), in June and August dirtier.
+than usual (observed 2.0 below normalised), in June and August dirtier.
 
 \note{On Chronos with the \code{deweather} method every row is a projection: the first
 week is backcast on the time-reversed record and the rest projected forwards. Only a result
@@ -1738,12 +1746,12 @@ oscillation.
 
 \screenshot{ui_decompose_emission.png}{The emission decomposition of MY1 (each
 normalisation averaging the weather deterministically, without draws; baseline
-43.13~\ugm{}). The lockdown appears as a step in both the trend ($\sigma = 11.85$) and
-the seasonal component ($\sigma = 2.46$): a one-off event is not a season, and the record
-is too short to tell them apart. The trend is the largest component; the diurnal cycle
-(right) comes next ($\sigma = 9.70$): low before 05:00, high through the working day, its
+43.11~\ugm{}). With blocked-CV hyperparameter tuning the lockdown step lands cleanly in
+the trend ($\sigma = 14.63$) rather than leaking into the seasonal component
+($\sigma = 0.07$). The trend is the largest component; the diurnal cycle
+(right) comes next ($\sigma = 10.34$): low before 05:00, high through the working day, its
 spread wide because it shrank after the lockdown, as rush-hour traffic did; the weekly
-cycle ($\sigma = 3.58$) dips at the weekend. The short-term panel is flat: it is the
+cycle ($\sigma = 3.44$) dips at the weekend. The short-term panel is flat: it is the
 fully resampled run's scatter about its mean, and an average without draws has
 none.}{fig:emission}
 
@@ -1773,10 +1781,10 @@ $\sigma$ beside \code{met\_noise}, the part the model does not reproduce
 (Figure~\ref{fig:metdecomp}).
 
 \screenshot{ui_decompose_met.png}{MY1's weather influence (observed $-$ normalised,
-$\sigma = 16.66$~\ugm{}) split among four groups by exact Shapley values (16 coalitions):
-wind (\code{ws}, \code{wd}; $\sigma = 10.00$), thermodynamics (\code{temp}, \code{RH};
-4.75), mixing (\code{blh}, \code{atmos\_pres}; 4.84) and sky (\code{tcc}, \code{tp},
-\code{ssrd}; 3.64).}{fig:metdecomp}
+$\sigma = 16.65$~\ugm{}) split among four groups by exact Shapley values (16 coalitions):
+wind (\code{ws}, \code{wd}; $\sigma = 9.90$), thermodynamics (\code{temp}, \code{RH};
+5.09), mixing (\code{blh}, \code{atmos\_pres}; 5.25) and sky (\code{tcc}, \code{tp},
+\code{ssrd}; 3.39).}{fig:metdecomp}
 
 The decomposition runs $k+1$ normalisations sequentially or $2^k$ by Shapley, so its
 cost grows quickly with the number of variables. On a trained model each of them averages
@@ -1837,11 +1845,11 @@ the classical Mann--Kendall one and, the record being autocorrelated, the
 block-bootstrap one --- with the verdict above the figure saying which to quote.}{fig:trend}
 
 \screenshot{ui_trend_breaks.png}{The segmented fit (Segments 2) on MY1's separated
-long-term trend: the search found the break at 2020-03-18 20:00 --- the 2020-03-23
-lockdown's lead-in --- the single-slope SSE down 95.4\,\% with the block-bootstrap
-p of the search 0.005 (1000 resamples, block length 485), the one to quote. Segment 1
-rises $+0.0537$ per day (95\,\% [0.0514, 0.0563]); segment 2 turns to $-0.0053$ per day
-(95\,\% [$-0.0058$, $-0.0047$]) --- from $+19.6$ to $-1.9$ a year. The piecewise Theil--Sen
+long-term trend: the search found the break at 2020-03-18 18:00 --- the 2020-03-23
+lockdown's lead-in --- the single-slope SSE down 94.6\,\% with the block-bootstrap
+p of the search 0.001 (1000 resamples, block length 280), the one to quote. Segment 1
+rises $+0.1115$ per day (95\,\% [0.1051, 0.1169]); segment 2 turns to $-0.0129$ per day
+(95\,\% [$-0.0138$, $-0.0122$]) --- from $+40.7$ to $-4.7$ a year. The piecewise Theil--Sen
 lines and the marked break are in the figure; the per-segment table and the
 verdict above it are the Trend tab's.}{fig:trend_breaks}
 
@@ -1878,9 +1886,9 @@ strip's shading are the same stretches, hour for hour.
 \screenshot{ui_events.png}{The \tab{Events} tab on MY1's emission part
 (Section~\ref{sec:emission}): the iqr score of every timestamp, the $k=2$
 threshold as a line --- the box's default $k=3$ flags no window on this
-de-weathered series, so 2 is the first value that does --- and the 42 flagged
-windows shaded (5.9\,\% of the record), the table of them ranked by the maximum
-score above the figure, the largest scoring 2.45. The shading is simply where the
+de-weathered series, so 2 is the first value that does --- and the 46 flagged
+windows shaded (6.7\,\% of the record), the table of them ranked by the maximum
+score above the figure, the largest scoring 2.40. The shading is simply where the
 curve crosses the line. The median and the IQR are the whole record's, five of
 its eight months after the lockdown, so what stands out is the working day before
 it: every flagged window is a weekday's working hours between 20~January and
@@ -1922,7 +1930,7 @@ The cost is \emph{Models} fits and \emph{Models} normalisations of
 two, not an hour.
 
 \screenshot{ui_uncertainty.png}{The attribution of MY1's per-date spread: the
-stacked bands (met resampling, model form, the interaction) total 137.0
+stacked bands (met resampling, model form, the interaction) total 125.4
 (\ugm{})$^{2}$ of variance in the median, and the verdict above says where it
 goes --- 95\,\% met resampling, 4\,\% interaction, 1\,\% model form (three
 members sharing 50 met draws, lightgbm members). An effect smaller than that band
@@ -1955,8 +1963,8 @@ is named in the notes, with why.
 
 \screenshot{ui_multiscale.png}{Multi-scale decomposition of MY1 at 14, 60 and 120~days
 (the 365-day default is longer than this eight-month record): 77, 13 and 5 windows. The
-synoptic band carries the most ($D_\text{fast}$, $\sigma = 2.60$), then the intra-seasonal
-(1.06) and the slow (0.88).}{fig:multiscale}
+synoptic band carries the most ($D_\text{fast}$, $\sigma = 2.71$), then the intra-seasonal
+(1.15) and the slow (0.94).}{fig:multiscale}
 
 % ============================ 10. PDP =========================================
 \chapter{Partial dependence}\label{ch:pdp}
@@ -2702,6 +2710,13 @@ normet do-all site.csv --target PM2.5 --engine chronos \
     --covariates t2m,blh,u10,v10 --out dw.csv
 normet do-all site.csv --target PM2.5 --engine chronos --chronos-mode icn \
     --covariates t2m,blh,u10,v10 --surprise-tau 1.5 --save-bank bank.json.gz --out dw_icn.csv
+normet do-all site.csv --target NO2 --engine tree --climate dual_penalty \
+    --static-start 2016-01-01 --static-end 2018-12-31 --shifting-years 1 \
+    --covariates ws,wd,t2m,blh,date_unix,day_julian,weekday,hour --out dual.csv
+normet do-all site.csv --target NO2 --engine shock_ssm --met-head tree \
+    --covariates ws,wd,t2m,blh --events-out shocks.csv --out shock_ssm.csv
+normet do-all site.csv --target PM2.5 --engine iv \
+    --synoptic z500,omega500,ssrdc --feedback-vars blh,t2m --out iv.csv
 normet report my1_run.joblib --out my1_report.html
 normet analyse decompose my1.csv --target NO2 --covariates ... --method emission --out emi.csv
 normet analyse shapley site.csv --target PM2.5 --groups 'wind=ws,wd;thermo=t2m,rh' \

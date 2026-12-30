@@ -46,8 +46,12 @@ MCP server for AI assistants and a desktop app build on the same API.
 | `nm.causal.HarmonicCounterfactual` / `nm.select_donors` | Econometric single-unit harmonic/calendar counterfactual (168-D day-of-week × hour, trend, Fourier harmonics, optional met covariates, blocked Ridge CV, parametric or block-bootstrap bands) and unified pre-cutoff donor screening (`method="correlation" \| "chronos"`; with `met_cols` the correlation is taken after each site's own weather response is removed) |
 | `nm.placebo_in_space` / `nm.placebo_in_time` / `nm.rmspe_ratio_test` | Placebo significance tests (with pre-MSPE screening & strict pre-cutoff slicing) and Abadie's RMSPE-ratio test |
 | `nm.uncertainty_bands` | Rescaled subsampling / cloned replacement / moving-block bootstrap and jackknife bands that add the treated unit's out-of-sample shock to the donor refits' spread (Cattaneo, Feng & Titiunik 2021), plus an ATT interval |
-| `nm.do_all` | End-to-end pipeline in one call; on the command line, `normet train` and `normet normalise` run its two steps on their own, so one saved model can be normalised again with other resampled variables or another dataset (`--resample-data`) |
-| `nm.CausalMetSchema` / `nm.ReferenceClimateSpec` / `nm.EngineSpec` | Declare predictor roles, reference weather and engine settings for `do_all`, or convert an existing `SingleConfig` with `to_specs()` |
+| `nm.do_all` | Unified three-axis pipeline (`engine`, `integration`, `climate`) in one call across tree, cross-fit, DML, world-model, Chronos, shock-SSM, and exogenous-IV engines; on the command line, `normet do-all` plus two-step `normet train` / `normet normalise` and 7 grouped subcommands (`analyse`, `audit`, `physics`, `scm`, `transport`, `chronos`, `lab`) |
+| `nm.CausalMetSchema` / `nm.ReferenceClimateSpec` / `nm.EngineSpec` | Declare predictor roles, reference weather and engine settings for `do_all`, or convert an existing `SingleConfig` with `to_specs()` (concrete subclasses live in `normet.core.specs`) |
+| `nm.AtmosphericDataset` | Multi-site atmospheric observation container (`normet.core.dataset`) with unit conversions (`ug_m3`, `ppb`, `mol_m3`), footprints, vertical profiles, and optional xarray bridge |
+| `nm.decompose_climate_penalty` / `nm.normalise_distributional_tails` | Dual-baseline static vs trailing-window climate-penalty separation (`normet do-all --climate dual_penalty`) and distributional tail / WHO & NAAQS exceedance standardisation (`normet analyse tails`) |
+| `nm.audit_aerosol_feedback` / `nm.normalise_exogenous_iv` | Trap 3 aerosol–BLH radiative feedback auditing (`normet audit feedback`) and exogenous-synoptic IV normalisation (`normet do-all --engine iv`) with weak-IV & partial-identification bounds |
+| `nm.ShockSSMWorldModel` / `nm.ShockSSMConfig` | Sparse emission-shock state-space world model (`normet do-all --engine shock_ssm`) separating meteorology, smooth trend, and step/pulse emission shocks via banded ADMM |
 | `nm.do_all_unc` | End-to-end pipeline with model-ensemble uncertainty bands |
 | `nm.do_all_multisite` | Parallel per-site pipelines |
 | `nm.pdp` / `nm.pdp_grid` | Partial-dependence values (`nm.pdp`, including Chronos quantile envelopes) and their plot grid (`nm.pdp_grid`) |
@@ -83,7 +87,7 @@ MCP server for AI assistants and a desktop app build on the same API.
 | `nm.make_memory` | On-disk caching for expensive pipelines |
 | `normet.foundation` CLI (`do-all --engine chronos`, `chronos ...`, `audit backtest`, `analyse events`) | `normet do-all --engine chronos --chronos-mode icn --model-path ...`, `normet chronos finetune --mode lora --out ...` (add `--model-name amazon/chronos-2` to pin the adapted checkpoint), `normet chronos impute`, `normet chronos decompose --groups ...`, `normet chronos pdp`, `normet chronos attention`, `normet chronos embed-sites`, `normet audit backtest`, and `normet analyse events --method chronos` |
 | `normet-plugin` / `normet.agent.plugin` | Installs the normet MCP server, guardrails and four skills into Antigravity, Claude Code, DeepSeek Harness, OpenCode and OpenAI Codex (`install`, `status`, `doctor`, `prune`, `uninstall`); `normet-mcp --toolset core` exposes the 14 workflow tools, and `--transport streamable-http` serves a remote endpoint with bearer auth |
-| `normet.io` | Data adapters for ERA5, EEA, OpenAQ, Open-Meteo and the UK air-quality networks; NOAA GDAS1 downloads; HYSPLIT back-trajectory endpoints, BLH-coupled physical footprint features, and parallel runs (`read_trajectory_tdump`, `read_trajectory_endpoints`, `trajectory_endpoint_weights`, `trajectory_features`, `build_trajectory_features`, `join_trajectory_features`, `run_back_trajectories`, `load_source_regions`); table-file readers |
+| `normet.io` | Data adapters for ERA5 (surface + pressure-level synoptic instruments via `fetch_era5_synoptic` / `parse_era5_synoptic_dataset`), measured BLH profilers (`read_blh_profiler` / `align_profiler_to_station`), EEA, OpenAQ, Open-Meteo and the UK air-quality networks; NOAA GDAS1 downloads; HYSPLIT back-trajectory endpoints, BLH-coupled physical footprint features, and parallel runs (`read_trajectory_tdump`, `read_trajectory_endpoints`, `trajectory_endpoint_weights`, `build_trajectory_features`, `join_trajectory_features`, `run_back_trajectories`, `load_source_regions`); table-file readers |
 
 ---
 
@@ -117,10 +121,12 @@ The development version, which the documentation tracks:
 pip install git+https://github.com/apai-sys/normet-py.git
 ```
 
-**Desktop app.** `pip install "normet[gui,flaml]"`, then run `normet-gui`. Ready-made
-installers — `.dmg` (macOS), `.exe` (Windows), `.AppImage` (Linux) — are built by the
-[`build-gui.yml`](.github/workflows/build-gui.yml) workflow (**Actions → Artifacts**);
-see [`packaging/README.md`](packaging/README.md) to build one locally.
+**Desktop apps.** Cross-platform Qt desktop app: `pip install "normet[gui,flaml]"`, then run
+`normet-gui` (ready-made `.dmg`, `.exe`, and `.AppImage` installers are built by
+[`build-gui.yml`](.github/workflows/build-gui.yml); see [`packaging/README.md`](packaging/README.md)
+to build locally). On macOS 14.4+, a native SwiftUI front end with Swift Charts also drives the
+unchanged Python engine over a JSON-RPC bridge without requiring Qt (see
+[`native-mac/README.md`](native-mac/README.md) to build `Normet.app` and `dist/Normet-0.4.0.dmg`).
 
 The [installation guide](https://github.com/apai-sys/normet-py/blob/main/docs/getting_started/installation.md)
 lists every extra and its dependencies.

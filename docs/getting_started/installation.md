@@ -3,9 +3,8 @@
 `normet` supports Python 3.10 and later on macOS, Windows and Linux.
 
 ```{note}
-These pages track the `main` branch. The latest PyPI upload is 0.3.0
-(2026-11-19), the first since 0.2.4; features merged after that tag appear
-here before they reach the next release.
+These pages track the `main` branch (currently **0.4.0**). Features merged
+ahead of a PyPI release appear here as soon as they land on `main`.
 ```
 
 ## From PyPI
@@ -93,9 +92,14 @@ Ready-made installers are also built: `.dmg` (macOS), `.exe` (Windows, Inno Setu
 and `.AppImage` (Linux), produced by the
 [`build-gui.yml`](https://github.com/apai-sys/normet-py/actions/workflows/build-gui.yml)
 workflow's 3-OS matrix. Grab the latest from the workflow's **Actions → Artifacts**, or
-build one locally with `packaging/macos/build_dmg.sh` (macOS) or
+build one locally with `packaging/macos/build_dmg.sh` (macOS Qt app,
+`dist/macos/Normet-0.4.0-macos-arm64.dmg`) or
 `pyinstaller packaging/normet_gui.spec` (any OS — see
 [`packaging/README.md`](https://github.com/apai-sys/normet-py/blob/main/packaging/README.md)).
+On macOS 14.4+, a native SwiftUI front end (`native-mac/`) can also be built into a
+standalone `dist/Normet-0.4.0.dmg` with `native-mac/tools/build_app.sh --embed-engine`
+and `native-mac/tools/build_dmg.sh` (see
+[`native-mac/README.md`](https://github.com/apai-sys/normet-py/blob/main/native-mac/README.md)).
 See {doc}`../guide/gui` for a tour of the window.
 
 ## From source
