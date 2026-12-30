@@ -56,11 +56,6 @@ def test_top_level_symbols_present():
         "detect_chronos_events",
         "read_trajectory_endpoints",
         "trajectory_endpoint_weights",
-        "is_trajectory_qc_column",
-        "TRAJ_QC_SUFFIXES",
-        "ReceptorGridResult",
-        "FootprintInversionResult",
-        "TrajectoryClusterResult",
         "gridded_receptor_model",
         "wpscf",
         "wcwt",
@@ -72,7 +67,6 @@ def test_top_level_symbols_present():
         "plot_trajectory_clusters",
         "plot_footprint_inversion",
         "MET_PHYSICAL_GROUPS",
-        "ShapleyInteractionResult",
         "suggest_met_groups",
         "shapley_interactions",
         "decom_emi_shapley",
@@ -82,7 +76,6 @@ def test_top_level_symbols_present():
         "plot_shapley_interactions",
         "sdid",
         "conformal_inference",
-        "HonestDiDResult",
         "honest_did_bounds",
         "screen_donors",
         "donut_hole_sensitivity",
@@ -92,7 +85,6 @@ def test_top_level_symbols_present():
         "compute_duan_smearing",
         "CrossFitNormaliseResult",
         "crossfit_normalise",
-        "NormalisationDiagnostics",
         "counterfactual_separability_audit",
         "diagnose_normalisation",
         "support_audit",
@@ -130,11 +122,8 @@ def test_top_level_symbols_present():
         "HindsightEpisodeResult",
         "hindsight_episode_counterfactual",
         "WorldModelConfig",
-        "WorldModelNormaliseResult",
-        "TrajectoryRolloutResult",
         "SeparableWorldModel",
         "fit_world_model",
-        "MultisiteDecompositionResult",
         "MultisiteWorldModel",
         "fit_multisite_world_model",
         "plot_separability_landscape",
@@ -142,24 +131,49 @@ def test_top_level_symbols_present():
         "benchmark_world_models",
         "benchmark_interaction_sweep",
     }
-    # Historical and subpackage symbols remain 100% accessible via lazy top-level
-    # attribute lookup, while ``__all__`` stays curated to first-class workflows.
+    # Curated primary workflows live in ``__all__``; secondary workflows stay lazily
+    # accessible on ``normet``, while internal constants and subpackage-only types
+    # live exclusively on their canonical subpackages.
     missing_lazy = [sym for sym in must_have if not hasattr(nm, sym)]
     assert not missing_lazy, f"Missing lazy top-level exports: {sorted(missing_lazy)}"
 
     primary = set(nm.__all__)
-    assert 50 <= len(primary) <= 95, f"Expected curated __all__ (50..95), got {len(primary)}"
+    assert 55 <= len(primary) <= 75, f"Expected curated __all__ (55..75), got {len(primary)}"
+    assert {"audit_aerosol_feedback", "normalise_exogenous_iv"} <= primary
     second_tier = {
         "normalise_auto",
-        "ARL_GDAS1_BASE_URL",
-        "TRAJ_QC_SUFFIXES",
-        "is_trajectory_qc_column",
         "window_columns",
-        "HarmonicCounterfactual",
         "simex_deweather",
         "fuse_latent_blh",
     }
     assert not (primary & second_tier), f"Second-tier symbols in __all__: {primary & second_tier}"
+    # Internal constants, low-level helpers, and subpackage-only types are pruned
+    # from the root namespace while remaining importable from their canonical subpackage.
+    pruned_root = {
+        "ARL_GDAS1_BASE_URL": nm.io,
+        "ERA5_SYNOPTIC_LEVELS_DEFAULT": nm.io,
+        "parse_era5_synoptic_dataset": nm.io,
+        "read_blh_profiler": nm.io,
+        "TRAJ_QC_SUFFIXES": nm.io,
+        "is_trajectory_qc_column": nm.io,
+        "OSSEBundle": nm.eval,
+        "OSSEMetrics": nm.eval,
+        "benchmark_engines_matrix": nm.eval,
+        "bearing": nm.causal,
+        "haversine": nm.causal,
+        "HonestDiDResult": nm.causal,
+        "HarmonicCounterfactual": nm.causal,
+        "ReceptorGridResult": nm.analysis,
+        "ShapleyInteractionResult": nm.analysis,
+        "NormalisationDiagnostics": nm.analysis,
+        "WorldModelNormaliseResult": nm.world_model,
+        "TrajectoryRolloutResult": nm.world_model,
+        "MultisiteDecompositionResult": nm.world_model,
+        "TreeEngineSpec": nm.core.specs,
+    }
+    for sym, subpkg in pruned_root.items():
+        assert not hasattr(nm, sym), f"Expected {sym} to be pruned from root normet"
+        assert hasattr(subpkg, sym), f"Expected {sym} on canonical subpackage {subpkg.__name__}"
     assert not hasattr(nm, "Chronos2Estimator")
     assert not hasattr(nm.foundation, "Chronos2Estimator")
 

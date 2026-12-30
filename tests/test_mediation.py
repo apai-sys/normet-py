@@ -11,12 +11,14 @@ import pytest
 
 import normet
 from normet import (
-    PathConditionalResult,
-    ThermalMediationAudit,
-    TracerRatioResult,
     audit_thermal_mediation,
     normalise_path_conditional,
     normalise_tracer_ratio,
+)
+from normet.analysis.mediation import (
+    PathConditionalResult,
+    ThermalMediationAudit,
+    TracerRatioResult,
 )
 from normet.core.exceptions import ConfigError, DataError
 
@@ -413,14 +415,13 @@ class TestTracerRatioNormalisation:
 
     def test_top_level_exports(self) -> None:
         for name in (
-            "PathConditionalResult",
-            "ThermalMediationAudit",
-            "TracerRatioResult",
             "normalise_path_conditional",
             "audit_thermal_mediation",
             "normalise_tracer_ratio",
         ):
             assert hasattr(normet, name)
+        for result_cls in ("PathConditionalResult", "ThermalMediationAudit", "TracerRatioResult"):
+            assert hasattr(normet.analysis, result_cls)
 
 
 def test_a_per_year_trend_needs_a_time_axis():

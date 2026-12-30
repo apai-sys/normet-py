@@ -324,7 +324,7 @@ class Tools:
         """Assess a diagnostic signal dictionary without opening any files."""
         from typing import cast
 
-        from .epistemic import ClaimKind, DiagnosticSignals, evaluate_epistemic_audit
+        from ..core.epistemic import ClaimKind, DiagnosticSignals, evaluate_epistemic_audit
 
         audit = evaluate_epistemic_audit(
             DiagnosticSignals.from_dict(signals),
@@ -497,7 +497,7 @@ class Tools:
         """Archive grounded results with a newly evaluated verdict."""
         from typing import cast
 
-        from .epistemic import (
+        from ..core.epistemic import (
             ClaimKind,
             DiagnosticSignals,
             FactStore,
@@ -524,13 +524,13 @@ class Tools:
 
     def verify_capsule(self, path: str) -> str:
         """Verify an archive without extracting any members."""
-        from .epistemic import verify_scientific_capsule
+        from ..core.epistemic import verify_scientific_capsule
 
         return json.dumps(verify_scientific_capsule(self.path(path)).to_dict())
 
     def start_do_all(
         self,
-        target: str,
+        target: str | list[str],
         covariates: list[str] | None = None,
         data: str | None = None,
         example: str | None = None,
@@ -543,31 +543,210 @@ class Tools:
         split_method: str | None = None,
         train_fraction: float | None = None,
         n_strata: int | None = None,
+        n_anchors: int | None = None,
+        sampling: str | None = None,
         control_variates: bool = False,
         block_mode: str | None = None,
         block_hours: int | None = None,
         dml_cutoff_days: float | None = None,
+        dml_n_harmonics: int | None = None,
+        cv_folds: int | None = None,
+        embargo: int | None = None,
+        paired: bool | None = None,
+        log_transform: bool = False,
+        resample_data: str | None = None,
         static_start: str | None = None,
         static_end: str | None = None,
         shifting_years: int | None = None,
         stratify_by: list[str] | None = None,
+        met_head: str | None = None,
+        wm_backend: str | None = None,
+        background: float | str | dict[str, float | str] | None = None,
+        bg_quantile: float | None = None,
+        met_interactions: bool = False,
+        chronos_mode: str | None = None,
+        task_mode: str | None = None,
+        freeze_at: str | None = None,
+        direction: str | None = None,
+        gap_h: int | None = None,
+        context_length: int | None = None,
+        prediction_length: int | None = None,
+        include_factual: bool = False,
+        surprise_tau: float | None = None,
+        save_bank: bool = False,
+        bank_path: str | None = None,
+        placebo_audit: bool = False,
+        placebo_horizon: int | None = None,
+        placebo_plot: str | None = None,
+        model_path: str | None = None,
+        transform: str | None = None,
+        train_size: int | None = None,
+        allow_gaps: bool | None = None,
+        n_boot: int | None = None,
+        synoptic_cols: list[str] | None = None,
+        feedback_cols: list[str] | None = None,
+        iv_mode: str | None = None,
         seed: int | None = None,
         label: str = "",
-        n_anchors: int | None = None,
-        paired: bool | None = None,
-        cv_folds: int | None = None,
-        embargo: int | None = None,
-        resample_data: str | None = None,
     ) -> str:
-        """Unified meteorological normalisation (``normet do-all``)."""
+        """Unified meteorological normalisation (``normet do-all``) across all 7 engines and 4 climate modes."""
+        raw_targets = [target] if isinstance(target, str) else list(target)
+        targets = [p.strip() for item in raw_targets for p in str(item).split(",") if p.strip()]
+        if not targets:
+            raise ValueError("give the target column(s) to normalise")
         if engine not in DO_ALL_ENGINES:
             raise ValueError(f"engine must be one of {', '.join(DO_ALL_ENGINES)}")
+        if len(targets) > 1 and engine != "world_model":
+            raise ValueError("multiple targets are only supported for engine='world_model'")
         if engine == "iv" and covariates:
             raise ValueError("covariates do not apply to engine='iv'")
         if engine != "iv" and not covariates:
             raise ValueError("give the covariates (predictor columns) to condition on")
-        if tree_backend is not None and engine not in ("tree", "crossfit", "dml"):
-            raise ValueError("tree_backend only applies to engine='tree', 'crossfit', or 'dml'")
+
+        def _reject_if(
+            cond: bool,
+            bad: list[tuple[str, Any]],
+            reason: str,
+            *,
+            tristate: frozenset[str] = frozenset(),
+        ) -> None:
+            if not cond:
+                return
+            given = [
+                k
+                for k, v in bad
+                if (v is not None if k in tristate else v is not None and v is not False)
+            ]
+            if given:
+                raise ValueError(f"{', '.join(given)} {reason}")
+
+        _reject_if(
+            engine not in ("tree", "crossfit", "dml"),
+            [
+                ("tree_backend", tree_backend),
+                ("n_strata", n_strata),
+                ("n_anchors", n_anchors),
+                ("sampling", sampling),
+                ("control_variates", control_variates),
+                ("block_mode", block_mode),
+                ("block_hours", block_hours),
+            ],
+            "only apply to engine='tree', 'crossfit', or 'dml'",
+        )
+        _reject_if(
+            engine != "dml",
+            [("dml_cutoff_days", dml_cutoff_days), ("dml_n_harmonics", dml_n_harmonics)],
+            "only apply to engine='dml'",
+        )
+        _reject_if(
+            engine != "world_model",
+            [
+                ("wm_backend", wm_backend),
+                ("background", background),
+                ("bg_quantile", bg_quantile),
+                ("met_interactions", met_interactions),
+            ],
+            "only apply to engine='world_model'",
+        )
+        _reject_if(
+            engine not in ("world_model", "shock_ssm"),
+            [("met_head", met_head)],
+            "only applies to engine='world_model' or 'shock_ssm'",
+        )
+        _reject_if(
+            engine != "chronos",
+            [
+                ("chronos_mode", chronos_mode),
+                ("task_mode", task_mode),
+                ("freeze_at", freeze_at),
+                ("direction", direction),
+                ("gap_h", gap_h),
+                ("context_length", context_length),
+                ("prediction_length", prediction_length),
+                ("include_factual", include_factual),
+                ("surprise_tau", surprise_tau),
+                ("save_bank", save_bank),
+                ("bank_path", bank_path),
+                ("placebo_audit", placebo_audit),
+                ("placebo_horizon", placebo_horizon),
+                ("placebo_plot", placebo_plot),
+                ("model_path", model_path),
+            ],
+            "only apply to engine='chronos'",
+        )
+        _reject_if(
+            engine != "shock_ssm",
+            [
+                ("transform", transform),
+                ("train_size", train_size),
+                ("allow_gaps", allow_gaps),
+                ("n_boot", n_boot),
+            ],
+            "only apply to engine='shock_ssm'",
+            tristate=frozenset({"allow_gaps"}),
+        )
+        _reject_if(
+            engine != "iv",
+            [
+                ("synoptic_cols", synoptic_cols),
+                ("feedback_cols", feedback_cols),
+                ("iv_mode", iv_mode),
+            ],
+            "only apply to engine='iv'",
+        )
+        _reject_if(
+            engine in ("shock_ssm", "iv"),
+            [
+                ("resample_data", resample_data),
+                ("stratify_by", stratify_by),
+                ("n_samples", n_samples),
+                ("split_method", split_method),
+                ("train_fraction", train_fraction),
+                ("log_transform", log_transform),
+            ],
+            f"do not apply to engine={engine!r}",
+        )
+        _reject_if(
+            engine == "iv",
+            [
+                ("resample_vars", resample_vars),
+                ("paired", paired),
+                ("seed", seed),
+            ],
+            "do not apply to engine='iv'",
+            tristate=frozenset({"paired"}),
+        )
+        _reject_if(
+            engine == "shock_ssm",
+            [("cv_folds", cv_folds)],
+            "does not apply to engine='shock_ssm'",
+        )
+        _reject_if(
+            engine == "chronos",
+            [
+                ("split_method", split_method),
+                ("train_fraction", train_fraction),
+                ("embargo", embargo),
+                ("cv_folds", cv_folds),
+                ("stratify_by", stratify_by),
+            ],
+            "do not apply to engine='chronos'",
+        )
+        _reject_if(
+            engine == "world_model",
+            [
+                ("cv_folds", cv_folds),
+                ("log_transform", log_transform),
+                ("stratify_by", stratify_by),
+            ],
+            "do not apply to engine='world_model'",
+        )
+        _reject_if(
+            engine == "tree",
+            [("cv_folds", cv_folds)],
+            "requires engine='crossfit', 'dml', or 'iv'",
+        )
+
         if split_method is not None and split_method not in SPLIT_METHODS:
             raise ValueError(f"split_method must be in {SPLIT_METHODS}")
         if integration is not None:
@@ -575,14 +754,71 @@ class Tools:
                 raise ValueError("integration is 'auto', 'exact', 'fast', or 'mc'")
             if engine not in ("tree", "crossfit", "dml", "world_model"):
                 raise ValueError(f"integration does not apply to engine={engine!r}")
-        if climate is not None:
-            if climate not in CLIMATE_MODES:
-                raise ValueError(f"climate must be one of {', '.join(CLIMATE_MODES)}")
-            if climate == "record" and resample_data is not None:
-                raise ValueError("climate='record' conflicts with resample_data")
-            if climate in ("shifting", "dual_penalty") and engine != "tree":
-                raise ValueError(f"climate={climate!r} requires engine='tree'")
-            if climate == "dual_penalty" and not (static_start and static_end):
+        if climate is not None and climate not in CLIMATE_MODES:
+            raise ValueError(f"climate must be one of {', '.join(CLIMATE_MODES)}")
+        resolved_climate = climate or "record"
+        if climate == "record" and resample_data is not None:
+            raise ValueError("climate='record' conflicts with resample_data")
+        if resolved_climate != "record" and engine in ("shock_ssm", "iv"):
+            raise ValueError(f"climate={resolved_climate!r} does not apply to engine={engine!r}")
+        if resolved_climate in ("shifting", "dual_penalty") and engine != "tree":
+            raise ValueError(f"climate={resolved_climate!r} requires engine='tree'")
+        if (
+            resolved_climate == "static"
+            and engine == "chronos"
+            and (static_start is not None or static_end is not None)
+        ):
+            raise ValueError(
+                "engine='chronos' with climate='static' uses resample_data, not static_start/static_end"
+            )
+        _reject_if(
+            resolved_climate not in ("static", "dual_penalty"),
+            [("static_start", static_start), ("static_end", static_end)],
+            "require climate='static' or 'dual_penalty'",
+        )
+        _reject_if(
+            resolved_climate not in ("shifting", "dual_penalty"),
+            [("shifting_years", shifting_years)],
+            "requires climate='shifting' or 'dual_penalty'",
+        )
+        if resolved_climate == "static":
+            has_win = static_start is not None or static_end is not None
+            has_pool = resample_data is not None
+            if has_win and has_pool:
+                raise ValueError(
+                    "climate='static' accepts either resample_data or static_start/static_end, not both"
+                )
+            if not has_win and not has_pool:
+                raise ValueError(
+                    "climate='static' requires resample_data or both static_start and static_end"
+                )
+            if has_win and not (static_start and static_end):
+                raise ValueError(
+                    "climate='static' window requires both static_start and static_end"
+                )
+            if has_win and engine in ("crossfit", "dml"):
+                raise ValueError("static_start/static_end require engine='tree' or 'world_model'")
+        if resolved_climate in ("shifting", "dual_penalty"):
+            if resample_data is not None:
+                raise ValueError(
+                    f"climate={resolved_climate!r} cannot be combined with resample_data"
+                )
+            if integration in ("exact", "fast"):
+                raise ValueError(
+                    f"climate={resolved_climate!r} only supports integration='auto' or 'mc'"
+                )
+            _reject_if(
+                True,
+                [
+                    ("n_strata", n_strata),
+                    ("n_anchors", n_anchors),
+                    ("block_mode", block_mode),
+                    ("block_hours", block_hours),
+                    ("control_variates", control_variates),
+                ],
+                f"do not apply to climate={resolved_climate!r}",
+            )
+            if resolved_climate == "dual_penalty" and not (static_start and static_end):
                 raise ValueError("climate='dual_penalty' requires static_start and static_end")
         if n_strata is not None and int(n_strata) < 2:
             raise ValueError("n_strata must be >= 2")
@@ -596,18 +832,120 @@ class Tools:
             raise ValueError("block_mode is 'independent' or 'markov'")
         if block_mode == "markov" and (block_hours is None or int(block_hours) <= 1):
             raise ValueError("block_mode='markov' needs block_hours > 1")
-        tail = ["--out", _OUTPUTS["do_all"]]
-        if engine not in ("shock_ssm", "iv"):
-            tail += ["--run-path", "run"]
+        if engine == "iv" and bool(synoptic_cols) != bool(feedback_cols):
+            raise ValueError(
+                "supply both synoptic_cols and feedback_cols when specifying a custom feedback schema"
+            )
+
+        resolved_chronos_mode: str | None = None
+        placebo_req = False
+        if engine == "chronos":
+            from normet.core.exceptions import ConfigError
+            from normet.foundation import resolve_chronos_run_spec
+
+            resolved_chronos_mode = chronos_mode or "icn"
+            if (
+                surprise_tau is not None
+                or save_bank
+                or bank_path
+                or direction is not None
+                or gap_h is not None
+                or resample_data is not None
+            ) and resolved_chronos_mode != "icn":
+                raise ValueError(
+                    "surprise_tau / save_bank / bank_path / direction / gap_h / resample_data "
+                    "need chronos_mode='icn'"
+                )
+            placebo_req = bool(
+                placebo_audit or placebo_horizon is not None or placebo_plot is not None
+            )
+            if placebo_req and (
+                resolved_chronos_mode != "icn"
+                or task_mode != "pre_intervention_frozen"
+                or not freeze_at
+            ):
+                raise ValueError(
+                    "placebo_audit/placebo_horizon/placebo_plot require "
+                    "chronos_mode='icn', task_mode='pre_intervention_frozen', and freeze_at"
+                )
+            if placebo_req and bank_path:
+                raise ValueError("placebo_audit cannot be combined with bank_path")
+            if save_bank and bank_path:
+                raise ValueError("save_bank and bank_path are mutually exclusive")
+            mcfg: dict[str, Any] = {
+                **({"context_length": int(context_length)} if context_length is not None else {}),
+                **(
+                    {"prediction_length": int(prediction_length)}
+                    if prediction_length is not None
+                    else {}
+                ),
+                **({"surprise_tau": float(surprise_tau)} if surprise_tau is not None else {}),
+                **({"direction": direction} if direction is not None else {}),
+                **({"gap_h": int(gap_h)} if gap_h is not None else {}),
+            }
+            try:
+                resolve_chronos_run_spec(
+                    method=resolved_chronos_mode,
+                    task_mode=task_mode,
+                    model_config=mcfg,
+                    covariates=list(covariates or ()),
+                    variables_resample=(
+                        list(resample_vars) if resample_vars is not None else list(covariates or ())
+                    ),
+                    n_samples=n_samples,
+                    seed=seed if seed is not None else 7_654_321,
+                    log_transform=bool(log_transform),
+                    freeze_at=freeze_at,
+                )
+            except ConfigError as exc:
+                raise ValueError(str(exc)) from exc
+
+        bg_opt = (
+            None
+            if background is None
+            else (json.dumps(background) if isinstance(background, dict) else str(background))
+        )
         if climate == "dual_penalty":
-            tail += [
+            job_kind = "climate_penalty"
+            tail = [
+                "--out",
+                _OUTPUTS["climate_penalty"],
+                "--run-path",
+                "run",
                 "--trends-out",
                 "climate_trends.csv",
                 "--summary",
                 "climate_penalty_summary.json",
             ]
+        elif engine == "world_model":
+            job_kind = "world_model"
+            tail = ["--out", _OUTPUTS["world_model"], "--summary", "world_model_summary.json"]
+        elif engine == "chronos":
+            job_kind = "deweather"
+            tail = (
+                (["--save-bank", "bank"] if save_bank else [])
+                + (["--bank", self.path(bank_path)] if bank_path is not None else [])
+                + ["--out", _OUTPUTS["deweather"]]
+            )
+        elif engine == "shock_ssm":
+            job_kind = "shock_ssm"
+            tail = [
+                "--out",
+                _OUTPUTS["shock_ssm"],
+                "--events-out",
+                "shock_events.csv",
+                "--summary",
+                "shock_ssm_summary.json",
+            ]
+        elif engine == "iv":
+            job_kind = "normalise_iv"
+            tail = ["--out", _OUTPUTS["normalise_iv"], "--summary", "iv_summary.json"]
+        else:
+            job_kind = "do_all"
+            tail = ["--out", _OUTPUTS["do_all"], "--run-path", "run"]
+
         return self._start_cli(
-            "do_all",
+            job_kind,
             "do-all",
             data=data,
             example=example,
@@ -615,6 +953,11 @@ class Tools:
             flags=(
                 (control_variates, "--control-variates"),
                 (paired is not None, "--paired" if paired else "--no-paired"),
+                (log_transform, "--log-transform"),
+                (met_interactions, "--met-interactions"),
+                (include_factual, "--include-factual"),
+                (placebo_req, "--placebo-audit"),
+                (allow_gaps is False, "--no-gaps"),
             ),
             resample_data=self.path(resample_data) if resample_data else None,
             engine=engine,
@@ -629,16 +972,41 @@ class Tools:
             shifting_years=shifting_years,
             stratify_by=stratify_by,
             tail=tail,
-            target=target,
+            target=targets if len(targets) > 1 else targets[0],
             covariates=covariates,
             resample_vars=resample_vars,
             n_samples=n_samples,
             split_method=split_method,
             train_fraction=train_fraction,
             n_strata=n_strata,
+            sampling=sampling,
             block_mode=block_mode,
             block_hours=block_hours,
             dml_cutoff_days=dml_cutoff_days,
+            dml_n_harmonics=dml_n_harmonics,
+            met_head=met_head,
+            wm_backend=wm_backend,
+            background=bg_opt,
+            bg_quantile=bg_quantile,
+            chronos_mode=resolved_chronos_mode,
+            task_mode=task_mode,
+            freeze_at=freeze_at,
+            direction=direction,
+            gap_h=gap_h,
+            context_length=context_length,
+            prediction_length=prediction_length,
+            surprise_tau=surprise_tau,
+            placebo_horizon=placebo_horizon,
+            placebo_plot=(
+                self.path(placebo_plot, must_exist=False) if placebo_plot is not None else None
+            ),
+            model_path=self.path(model_path) if model_path is not None else None,
+            transform=transform,
+            train_size=train_size,
+            n_boot=n_boot,
+            synoptic=synoptic_cols,
+            feedback_vars=feedback_cols,
+            iv_mode=iv_mode,
             seed=seed,
         )
 
@@ -670,130 +1038,6 @@ class Tools:
             backend=backend,
             n_samples=n_samples,
             seed=seed,
-        )
-
-    def start_deweather(
-        self,
-        target: str,
-        met_vars: list[str],
-        data: str | None = None,
-        example: str | None = None,
-        method: str = "icn",
-        task_mode: str | None = None,
-        freeze_at: str | None = None,
-        direction: str | None = None,
-        gap_h: int | None = None,
-        resample_data: str | None = None,
-        n_samples: int | None = None,
-        context_length: int | None = None,
-        prediction_length: int | None = None,
-        log_transform: bool = False,
-        include_factual: bool = False,
-        surprise_tau: float | None = None,
-        save_bank: bool = False,
-        bank_path: str | None = None,
-        placebo_audit: bool = False,
-        placebo_horizon: int | None = None,
-        placebo_plot: str | None = None,
-        seed: int | None = None,
-        model_path: str | None = None,
-        label: str = "",
-    ) -> str:
-        """Zero-shot Chronos In-Context Normalisation (``normet do-all --engine chronos``).
-
-        With method='icn' the table holds the level in ``normalised`` and the
-        event-preserving estimate in ``paired``: read a trend from the first, an event
-        from the second.
-        """
-        from normet.core.exceptions import ConfigError
-        from normet.foundation import resolve_chronos_run_spec
-
-        if not met_vars:
-            raise ValueError("give the meteorological covariates (met_vars) to condition on")
-        if (
-            surprise_tau is not None
-            or save_bank
-            or bank_path
-            or direction is not None
-            or gap_h is not None
-            or resample_data is not None
-        ) and method != "icn":
-            raise ValueError(
-                "surprise_tau / save_bank / bank_path / direction / gap_h / resample_data need method='icn'"
-            )
-        placebo_req = bool(placebo_audit or placebo_horizon is not None or placebo_plot is not None)
-        if placebo_req and (
-            method != "icn" or task_mode != "pre_intervention_frozen" or not freeze_at
-        ):
-            raise ValueError(
-                "placebo_audit/placebo_horizon/placebo_plot require "
-                "method='icn', task_mode='pre_intervention_frozen', and freeze_at"
-            )
-        if placebo_req and bank_path:
-            raise ValueError("placebo_audit cannot be combined with bank_path")
-        if save_bank and bank_path:
-            raise ValueError("save_bank and bank_path are mutually exclusive")
-        mcfg: dict[str, Any] = {
-            **({"context_length": int(context_length)} if context_length is not None else {}),
-            **(
-                {"prediction_length": int(prediction_length)}
-                if prediction_length is not None
-                else {}
-            ),
-            **({"surprise_tau": float(surprise_tau)} if surprise_tau is not None else {}),
-            **({"direction": direction} if direction is not None else {}),
-            **({"gap_h": int(gap_h)} if gap_h is not None else {}),
-        }
-        try:
-            resolve_chronos_run_spec(
-                method=method,
-                task_mode=task_mode,
-                model_config=mcfg,
-                covariates=met_vars,
-                variables_resample=met_vars,
-                n_samples=n_samples,
-                seed=seed if seed is not None else 7_654_321,
-                log_transform=bool(log_transform),
-                freeze_at=freeze_at,
-            )
-        except ConfigError as exc:
-            raise ValueError(str(exc)) from exc
-        tail = (
-            (["--save-bank", "bank"] if save_bank else [])
-            + (["--bank", self.path(bank_path)] if bank_path is not None else [])
-            + ["--out", _OUTPUTS["deweather"]]
-        )
-        return self._start_cli(
-            "deweather",
-            "do-all",
-            data=data,
-            example=example,
-            label=label,
-            flags=(
-                (log_transform, "--log-transform"),
-                (include_factual, "--include-factual"),
-                (placebo_req, "--placebo-audit"),
-            ),
-            tail=tail,
-            engine="chronos",
-            target=target,
-            covariates=met_vars,
-            chronos_mode=method,
-            task_mode=task_mode,
-            freeze_at=freeze_at,
-            direction=direction,
-            gap_h=gap_h,
-            resample_data=self.path(resample_data) if resample_data is not None else None,
-            n_samples=n_samples,
-            context_length=context_length,
-            prediction_length=prediction_length,
-            surprise_tau=surprise_tau,
-            placebo_horizon=placebo_horizon,
-            placebo_plot=(
-                self.path(placebo_plot, must_exist=False) if placebo_plot is not None else None
-            ),
-            seed=seed,
-            model_path=self.path(model_path) if model_path is not None else None,
         )
 
     def start_scm(
@@ -883,50 +1127,6 @@ class Tools:
             backend=backend,
             n_samples=n_samples,
             cutoff_days=cutoff_days,
-            seed=seed,
-        )
-
-    def start_world_model(
-        self,
-        targets: list[str],
-        met_vars: list[str],
-        data: str | None = None,
-        example: str | None = None,
-        met_head: str | None = None,
-        model_backend: str | None = None,
-        background: float | str | dict[str, float | str] | None = None,
-        bg_quantile: float | None = None,
-        n_samples: int | None = None,
-        paired: bool = True,
-        seed: int | None = None,
-        label: str = "",
-    ) -> str:
-        """Separable latent world-model de-weathering (``normet do-all --engine world_model``)."""
-        if not targets:
-            raise ValueError("give the target column(s) to de-weather")
-        if not met_vars:
-            raise ValueError("give the meteorological covariates to condition on")
-        bg_opt = (
-            None
-            if background is None
-            else (json.dumps(background) if isinstance(background, dict) else str(background))
-        )
-        return self._start_cli(
-            "world_model",
-            "do-all",
-            data=data,
-            example=example,
-            label=label,
-            flags=((not paired, "--no-paired"),),
-            tail=["--out", _OUTPUTS["world_model"], "--summary", "world_model_summary.json"],
-            engine="world_model",
-            target=targets,
-            covariates=met_vars,
-            met_head=met_head,
-            wm_backend=model_backend,
-            background=bg_opt,
-            bg_quantile=bg_quantile,
-            n_samples=n_samples,
             seed=seed,
         )
 
@@ -1233,92 +1433,6 @@ class Tools:
         )
         return json.dumps(_json_safe(res.to_dict()), allow_nan=False)
 
-    def start_normalise_iv(
-        self,
-        target: str,
-        data: str | None = None,
-        example: str | None = None,
-        synoptic_cols: list[str] | None = None,
-        feedback_cols: list[str] | None = None,
-        mode: str | None = None,
-        n_splits: int | None = None,
-        embargo: int | None = None,
-        label: str = "",
-    ) -> str:
-        """Exogenous-synoptic IV normalisation with overidentification refusal (``normet do-all --engine iv``)."""
-        if bool(synoptic_cols) != bool(feedback_cols):
-            raise ValueError(
-                "supply both synoptic_cols and feedback_cols when specifying a custom feedback schema"
-            )
-        return self._start_cli(
-            "normalise_iv",
-            "do-all",
-            data=data,
-            example=example,
-            label=label,
-            tail=["--out", _OUTPUTS["normalise_iv"], "--summary", "iv_summary.json"],
-            engine="iv",
-            target=target,
-            synoptic=synoptic_cols,
-            feedback_vars=feedback_cols,
-            iv_mode=mode,
-            cv_folds=n_splits,
-            embargo=embargo,
-        )
-
-    def start_climate_penalty(
-        self,
-        target: str,
-        covariates: list[str],
-        static_start: str,
-        static_end: str,
-        data: str | None = None,
-        example: str | None = None,
-        shifting_years: int = 1,
-        resample_vars: list[str] | None = None,
-        stratify_by: list[str] | None = None,
-        backend: str | None = None,
-        train_fraction: float | None = None,
-        embargo: int | None = None,
-        n_samples: int | None = None,
-        sampling: str | None = None,
-        seed: int | None = None,
-        label: str = "",
-    ) -> str:
-        """Dual static vs trailing climate-penalty decomposition (``normet do-all --climate dual_penalty``)."""
-        if not covariates:
-            raise ValueError("give the covariates to condition on")
-        return self._start_cli(
-            "climate_penalty",
-            "do-all",
-            data=data,
-            example=example,
-            label=label,
-            tail=[
-                "--out",
-                _OUTPUTS["climate_penalty"],
-                "--trends-out",
-                "climate_trends.csv",
-                "--summary",
-                "climate_penalty_summary.json",
-            ],
-            engine="tree",
-            tree_backend=backend,
-            climate="dual_penalty",
-            target=target,
-            covariates=covariates,
-            static_start=static_start,
-            static_end=static_end,
-            shifting_years=shifting_years,
-            resample_vars=resample_vars,
-            stratify_by=stratify_by,
-            train_fraction=train_fraction,
-            embargo=embargo,
-            n_samples=n_samples,
-            sampling=sampling,
-            seed=seed,
-        )
-
     def tail_extremes(
         self,
         path: str,
@@ -1476,51 +1590,6 @@ class Tools:
             }
         )
         return json.dumps(payload, allow_nan=False)
-
-    def start_shock_ssm(
-        self,
-        target: str,
-        met_vars: list[str],
-        data: str | None = None,
-        example: str | None = None,
-        met_head: str | None = None,
-        transform: str | None = None,
-        train_size: int | None = None,
-        embargo: int | None = None,
-        allow_gaps: bool = True,
-        n_boot: int | None = None,
-        paired: bool = True,
-        seed: int | None = None,
-        label: str = "",
-    ) -> str:
-        """Sparse emission-shock state-space inversion (``normet do-all --engine shock_ssm``)."""
-        if not met_vars:
-            raise ValueError("give the meteorological covariates to condition on")
-        return self._start_cli(
-            "shock_ssm",
-            "do-all",
-            data=data,
-            example=example,
-            label=label,
-            flags=((not allow_gaps, "--no-gaps"), (not paired, "--no-paired")),
-            tail=[
-                "--out",
-                _OUTPUTS["shock_ssm"],
-                "--events-out",
-                "shock_events.csv",
-                "--summary",
-                "shock_ssm_summary.json",
-            ],
-            engine="shock_ssm",
-            target=target,
-            covariates=met_vars,
-            met_head=met_head,
-            transform=transform,
-            train_size=train_size,
-            embargo=embargo,
-            n_boot=n_boot,
-            seed=seed,
-        )
 
     def calibrate_met(
         self,

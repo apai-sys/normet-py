@@ -471,20 +471,22 @@ def test_pr6_cli_agent_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert not {"mode", "hac", "block_bootstrap"} & set(cert_payload)
     assert len(cert_payload["certificate_hash"]) == 12
 
-    # Agent Tools.start_deweather validates & forwards placebo flags (including non-existent output plot path)
+    # Agent Tools.start_do_all(engine="chronos") validates & forwards placebo flags
     tools = Tools(JobStore(str(tmp_path / "jobs")), roots=[str(tmp_path)])
     with pytest.raises(ValueError, match="pre_intervention_frozen"):
-        tools.start_deweather(
+        tools.start_do_all(
             target="value",
-            met_vars=["ws", "blh", "t2m"],
+            covariates=["ws", "blh", "t2m"],
             data=str(data_csv),
+            engine="chronos",
             placebo_audit=True,
         )
     with pytest.raises(ValueError, match="bank_path"):
-        tools.start_deweather(
+        tools.start_do_all(
             target="value",
-            met_vars=["ws", "blh", "t2m"],
+            covariates=["ws", "blh", "t2m"],
             data=str(data_csv),
+            engine="chronos",
             task_mode="pre_intervention_frozen",
             freeze_at=str(bm.event_start),
             bank_path=str(fake_bank),
@@ -501,10 +503,11 @@ def test_pr6_cli_agent_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     tools._start_cli = _cap.__get__(tools, Tools)  # type: ignore[method-assign]
     new_plot_out = tmp_path / "future_policy_plot.png"
     assert not new_plot_out.exists()
-    tools.start_deweather(
+    tools.start_do_all(
         target="value",
-        met_vars=["ws", "blh", "t2m"],
+        covariates=["ws", "blh", "t2m"],
         data=str(data_csv),
+        engine="chronos",
         task_mode="pre_intervention_frozen",
         freeze_at=str(bm.event_start),
         placebo_audit=True,

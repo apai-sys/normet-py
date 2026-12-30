@@ -174,7 +174,7 @@ def test_cli_and_tools(tmp_path, monkeypatch):
     ]:
         with pytest.raises(PermissionError):
             call()
-    assert len(m.CORE_TOOLS) == 14 and len(m._MCP_METHODS) + 1 == 46
+    assert len(m.CORE_TOOLS) == 14 and len(m._MCP_METHODS) + 1 == 41
     assert {"start_lab_study", "memory_priors", "monitor_check"} <= dict(m._MCP_METHODS).keys()
     bad_json = runner.invoke(
         cli,

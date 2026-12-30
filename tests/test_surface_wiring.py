@@ -250,7 +250,7 @@ def test_tools_start_do_all_rejects_unknown_method() -> None:
         tools.start_do_all("value", ["t2m"], n_strata=1)
 
 
-def test_tools_start_deweather_argv_carries_surprise_and_bank(
+def test_tools_start_do_all_chronos_argv_carries_surprise_and_bank(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tools = Tools()
@@ -260,12 +260,12 @@ def test_tools_start_deweather_argv_carries_surprise_and_bank(
     monkeypatch.setattr(
         tools, "_start", lambda kind, argv, label: captured.update(kind=kind, argv=argv) or "ok"
     )
-    tools.start_deweather("value", ["t2m"], surprise_tau=1.5, save_bank=True)
+    tools.start_do_all("value", ["t2m"], engine="chronos", surprise_tau=1.5, save_bank=True)
     argv = captured["argv"]
     assert argv[argv.index("--surprise-tau") + 1] == "1.5"
     assert argv[argv.index("--save-bank") + 1] == "bank"
 
-    tools.start_deweather("value", ["t2m"], bank_path="/tmp/bank.joblib")
+    tools.start_do_all("value", ["t2m"], engine="chronos", bank_path="/tmp/bank.joblib")
     argv = captured["argv"]
     assert argv[argv.index("--bank") + 1] == "/tmp/bank.joblib"
 

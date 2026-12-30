@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .epistemic import ClaimKind, DiagnosticSignals, EpistemicAudit
+    from ..core.epistemic import ClaimKind, DiagnosticSignals, EpistemicAudit
 
 READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
@@ -232,7 +232,7 @@ def run_structured_diagnosis(
     **options: Any,
 ) -> tuple[str, DiagnosticSignals, EpistemicAudit]:
     """Preserve the text dossier and evaluate the underlying objects directly."""
-    from .epistemic import evaluate_epistemic_audit, extract_diagnostic_signals
+    from ..core.epistemic import evaluate_epistemic_audit, extract_diagnostic_signals
 
     text = run_full_diagnosis(tools, ctx, last_run=last_run, **options)
     table, path, results, _ = _ctx_paths(ctx)

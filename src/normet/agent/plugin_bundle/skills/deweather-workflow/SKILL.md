@@ -69,7 +69,8 @@ watch it with `normet_job_status` and never load a whole table into context.
 
 ## Alternatives
 
-- `normet_start_deweather` runs the de-weathering of one target directly.
+- `normet_start_do_all(..., engine='chronos')` runs zero-shot Chronos ICN
+  de-weathering directly without fitting a site tree model.
 - `normet_start_events` flags unusual episodes in the residual series.
 - `normet_start_normalise_ox` and `normet_start_normalise_regime` use the
   conserved Ox–NOx and regime-conditioned estimators.

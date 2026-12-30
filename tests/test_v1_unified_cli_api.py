@@ -302,3 +302,172 @@ def test_native_bridge_advertises_v1_commands_without_legacy_shim() -> None:
     assert commands == cli_paths
     for legacy in ("deweather", "world-model", "normalise-ox", "screen-aq", "cluster-trajectories"):
         assert legacy not in commands
+
+
+def test_mcp_start_do_all_consolidation_and_strict_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Consolidated Tools.start_do_all rejects cross-engine, tristate, and climate misuse."""
+    import importlib
+
+    from normet import agent
+    from normet.agent.tools import Tools
+    from normet.core import epistemic as core_epistemic
+    from normet.core import research_graph as core_rg
+
+    # Removed PR-01 forwarding shims stay deleted; canonical symbols remain re-exported.
+    for removed_mod in ("normet.agent.epistemic", "normet.agent.research_graph"):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(removed_mod)
+    assert agent.evaluate_epistemic_audit is core_epistemic.evaluate_epistemic_audit
+    assert agent.ResearchGraph is core_rg.ResearchGraph
+
+    tools = Tools()
+    for removed_method in (
+        "start_deweather",
+        "start_world_model",
+        "start_shock_ssm",
+        "start_normalise_iv",
+        "start_climate_penalty",
+    ):
+        assert not hasattr(tools, removed_method)
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(tools, "_source", lambda data, example: "in.csv")
+    monkeypatch.setattr(tools, "path", lambda p, must_exist=True: p)
+    monkeypatch.setattr(
+        tools, "_start", lambda kind, argv, label: captured.update(kind=kind, argv=argv) or "ok"
+    )
+
+    # Multi-target world_model routes cleanly; non-world_model multi-target is rejected.
+    tools.start_do_all(["NO2", "O3"], ["ws", "temp"], engine="world_model")
+    assert captured["kind"] == "world_model"
+    argv = captured["argv"]
+    assert isinstance(argv, list) and "--target" in argv
+    assert argv[argv.index("--target") + 1] == "NO2,O3"
+
+    with pytest.raises(ValueError, match="multiple targets"):
+        tools.start_do_all(["NO2", "O3"], ["ws"], engine="tree")
+    # Audit regression: comma-separated target strings follow the same multi-target rule.
+    with pytest.raises(ValueError, match="multiple targets"):
+        tools.start_do_all("NO2, O3", ["ws"], engine="tree")
+    tools.start_do_all("NO2, O3", ["ws", "temp"], engine="world_model")
+    argv_csv = captured["argv"]
+    assert isinstance(argv_csv, list) and argv_csv[argv_csv.index("--target") + 1] == "NO2,O3"
+
+    # Audit regression: engine='chronos' forwards resample_vars into resolve_chronos_run_spec.
+    import normet.foundation as nm_foundation
+
+    seen_spec_kwargs: dict[str, object] = {}
+    orig_resolve = nm_foundation.resolve_chronos_run_spec
+
+    def _spy_resolve(**kw: object) -> object:
+        seen_spec_kwargs.update(kw)
+        return orig_resolve(**kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(nm_foundation, "resolve_chronos_run_spec", _spy_resolve)
+    tools.start_do_all("NO2", ["ws", "t2m"], engine="chronos", resample_vars=["ws"])
+    assert seen_spec_kwargs["variables_resample"] == ["ws"]
+    argv_ch = captured["argv"]
+    assert isinstance(argv_ch, list) and argv_ch[argv_ch.index("--resample-vars") + 1] == "ws"
+    monkeypatch.setattr(nm_foundation, "resolve_chronos_run_spec", orig_resolve)
+
+    # Audit regression: shifting/dual_penalty reject non-MC integration & quadrature/block flags.
+    for clim, extra_clim in (
+        ("shifting", {}),
+        ("dual_penalty", {"static_start": "2020-01-01", "static_end": "2021-01-01"}),
+    ):
+        with pytest.raises(ValueError, match="integration"):
+            tools.start_do_all(
+                "NO2", ["ws"], engine="tree", climate=clim, integration="exact", **extra_clim
+            )
+        with pytest.raises(ValueError, match="control_variates"):
+            tools.start_do_all(
+                "NO2", ["ws"], engine="tree", climate=clim, control_variates=True, **extra_clim
+            )
+
+    # Tristate flags (allow_gaps=False on tree, paired=False on iv) must NOT be silently ignored.
+    with pytest.raises(ValueError, match="allow_gaps"):
+        tools.start_do_all("NO2", ["ws"], engine="tree", allow_gaps=False)
+    with pytest.raises(ValueError, match="paired"):
+        tools.start_do_all("PM25", None, engine="iv", paired=False)
+
+    # Cross-engine and climate guards match CLI parity.
+    misuse_calls: list[tuple[dict[str, object], str]] = [
+        ({"target": "NO2", "covariates": ["ws"], "engine": "tree", "met_head": "gam"}, "met_head"),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "tree", "chronos_mode": "icn"},
+            "chronos_mode",
+        ),
+        ({"target": "NO2", "covariates": ["ws"], "engine": "tree", "cv_folds": 3}, "cv_folds"),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "tree", "static_start": "2023-01-01"},
+            "static_start",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "tree", "shifting_years": 5},
+            "shifting_years",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "tree", "climate": "static"},
+            "resample_data or both",
+        ),
+        (
+            {
+                "target": "NO2",
+                "covariates": ["ws"],
+                "engine": "tree",
+                "climate": "static",
+                "static_start": "2023-01-01",
+            },
+            "both static_start and static_end",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "world_model", "tree_backend": "lgb"},
+            "tree_backend",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "world_model", "log_transform": True},
+            "log_transform",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "shock_ssm", "n_samples": 50},
+            "n_samples",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "shock_ssm", "climate": "static"},
+            "climate",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "chronos", "integration": "fast"},
+            "integration",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "chronos", "split_method": "ts"},
+            "split_method",
+        ),
+        (
+            {
+                "target": "NO2",
+                "covariates": ["ws"],
+                "engine": "chronos",
+                "climate": "static",
+                "static_start": "2023-01-01",
+                "static_end": "2023-01-10",
+            },
+            "resample_data",
+        ),
+        (
+            {"target": "PM25", "covariates": ["blh"], "engine": "iv"},
+            "covariates",
+        ),
+        (
+            {"target": "PM25", "covariates": None, "engine": "iv", "seed": 7},
+            "seed",
+        ),
+        (
+            {"target": "NO2", "covariates": ["ws"], "engine": "dml", "climate": "shifting"},
+            "requires engine='tree'",
+        ),
+    ]
+    for kwargs, needle in misuse_calls:
+        with pytest.raises(ValueError, match=needle):
+            tools.start_do_all(**kwargs)  # type: ignore[arg-type]

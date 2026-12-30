@@ -12,7 +12,8 @@ import normet as nm
 
 
 def test_legacy_paths_share_implementations():
-    from normet.agent import epistemic, readings, research_graph
+    from normet import agent
+    from normet.agent import readings
     from normet.agent.mcp_spec import _MCP_METHODS, CORE_TOOLS
     from normet.analysis import diagnostics, uncertainty, verification
     from normet.app import cli, mcp_server
@@ -25,9 +26,8 @@ def test_legacy_paths_share_implementations():
     from normet.viz import world_model_plots
     from normet.world_model import _common, plotting
 
-    for old, new in ((epistemic, evidence), (research_graph, graph)):
-        for name in old.__all__:
-            assert getattr(old, name) is getattr(new, name)
+    assert agent.evaluate_epistemic_audit is evidence.evaluate_epistemic_audit
+    assert agent.ResearchGraph is graph.ResearchGraph
     assert profile.role is readings.role
     assert profile.panel_units is readings.panel_units
     assert _common._align_timestamp is time_align._align_timestamp

@@ -49,15 +49,12 @@ _MCP_METHODS: tuple[tuple[str, str], ...] = (
     (
         "start_do_all",
         "Start a unified normalisation job (engine: tree|crossfit|dml|world_model|chronos|shock_ssm|iv; "
-        "integration: auto|exact|fast|mc; climate: record|static|shifting|dual_penalty). Poll normet_job_status.",
+        "integration: auto|exact|fast|mc; climate: record|static|shifting|dual_penalty; "
+        "Chronos defaults to chronos_mode='icn'). Poll normet_job_status.",
     ),
     (
         "start_decompose",
         "Start a decomposition job ('emission' time scales or 'meteorology' per variable).",
-    ),
-    (
-        "start_deweather",
-        "Start a zero-shot Chronos de-weathering job ('icn' or legacy 'deweather').",
     ),
     ("start_scm", "Start a Synthetic Control causal intervention job on a panel dataset."),
     ("start_normalise_ox", "Start photochemical Ox = O3 + NO2 de-weathering."),
@@ -85,29 +82,13 @@ _MCP_METHODS: tuple[tuple[str, str], ...] = (
         "Audit Trap 3 aerosol-BLH feedback via control-function HAC test and Hansen J overidentification.",
     ),
     (
-        "start_normalise_iv",
-        "Start exogenous-synoptic IV normalisation with overidentification exclusion refusal.",
-    ),
-    (
-        "start_climate_penalty",
-        "Start dual static vs trailing-window climate-penalty decomposition job.",
-    ),
-    (
         "tail_extremes",
         "Standardise distributional tails (P50-P99) and WHO 2021 exceedance days from a run or draw table.",
-    ),
-    (
-        "start_shock_ssm",
-        "Start sparse emission-shock state-space inversion (gam or tree met_head, gap-tolerant).",
     ),
     ("calibrate_met", "Calibrate noisy reanalysis meteorology against ground/sonde observations."),
     (
         "fuse_blh",
         "Fuse reanalysis BLH with diurnal/stability proxies via zero-sonde RTS Kalman smoother.",
-    ),
-    (
-        "start_world_model",
-        "Start physical multiplicative world-model job (with optional background floor C_bg).",
     ),
     ("start_icn_decompose", "Start zero-shot Chronos ICN meteorological decomposition."),
     (

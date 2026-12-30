@@ -11,9 +11,10 @@ construction, plus the honest treatment of a donor whose fix is missing.
 import numpy as np
 import pandas as pd
 
-from normet import bearing, donor_spatial_summary, haversine, screen_donors, spatial_summary
+from normet import donor_spatial_summary, screen_donors, spatial_summary
 from normet.causal import scm_diagnostics
 from normet.causal.ascm import scm_ascm
+from normet.causal.spatial import bearing, haversine
 
 # A degree of meridian and, at 51.5 degrees north, a degree of parallel, on
 # the R = 6371 km sphere the primitives use.

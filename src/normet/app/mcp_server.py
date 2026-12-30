@@ -110,7 +110,7 @@ def _bind_tool(tools_cls: type, target: Any, method_name: str) -> Callable[..., 
 
 
 def build_server(tools: Any = None, toolset: str = "all") -> Any:
-    """Build the MCP server ('all' = 46 tools, 43 for L4, 39 for legacy providers, 'core' = 14)."""
+    """Build the MCP server ('all' = 41 tools, 38 for L4, 34 for legacy providers, 'core' = 14)."""
     if toolset not in ("all", "core"):
         raise ValueError(f"Unknown toolset {toolset!r}; expected 'all' or 'core'.")
     from ..agent.tools import FIGURES, Tools

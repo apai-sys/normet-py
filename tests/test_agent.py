@@ -317,22 +317,23 @@ def test_start_tools_check_their_arguments(tools, tmp_path):
         tools.start_do_all("NO2", [], example="my1")
     with pytest.raises(ValueError, match="method"):
         tools.start_decompose("NO2", ["ws"], method="other", example="my1")
-    with pytest.raises(ValueError, match="met_vars"):
-        tools.start_deweather("NO2", [], example="my1")
+    with pytest.raises(ValueError, match="covariates"):
+        tools.start_do_all("NO2", [], example="my1", engine="chronos")
     with pytest.raises(ValueError, match="method"):
-        tools.start_deweather("NO2", ["ws"], example="my1", method="bogus")
+        tools.start_do_all("NO2", ["ws"], example="my1", engine="chronos", chronos_mode="bogus")
 
-    # Command assembly for start_deweather without actually running chronos in CI
+    # Command assembly for Chronos via unified start_do_all without running chronos in CI
     tools.store.submit = lambda kind, argv, label="": {
         "id": "job-dw",
         "state": "queued",
         "command": command_line(argv),
     }
-    msg = tools.start_deweather(
+    msg = tools.start_do_all(
         "NO2",
         ["ws", "temp"],
         example="my1",
-        method="icn",
+        engine="chronos",
+        chronos_mode="icn",
         log_transform=True,
         n_samples=3,
     )
@@ -349,21 +350,22 @@ def test_start_tools_check_their_arguments(tools, tmp_path):
 def test_world_model_start_and_reading(tools, tmp_path):
     """The world-model job assembles its flags, and its output reads back."""
     with pytest.raises(ValueError, match="target"):
-        tools.start_world_model([], ["ws"], example="my1")
-    with pytest.raises(ValueError, match="meteorological"):
-        tools.start_world_model(["NO2"], [], example="my1")
+        tools.start_do_all([], ["ws"], example="my1", engine="world_model")
+    with pytest.raises(ValueError, match="covariates"):
+        tools.start_do_all(["NO2"], [], example="my1", engine="world_model")
 
     tools.store.submit = lambda kind, argv, label="": {
         "id": "job-wm",
         "state": "queued",
         "command": command_line(argv),
     }
-    msg = tools.start_world_model(
+    msg = tools.start_do_all(
         ["NO2", "PM2.5"],
         ["ws", "blh"],
         example="my1",
+        engine="world_model",
         met_head="linear",
-        model_backend="separable",
+        wm_backend="separable",
         n_samples=7,
         paired=False,
     )
@@ -444,13 +446,22 @@ def test_mcp_server_lists_and_calls_tools(tools):
     assert {
         "normet_inspect_data",
         "normet_start_do_all",
-        "normet_start_deweather",
         "normet_start_impute",
         "normet_start_backtest",
         "normet_start_events",
         "normet_job_status",
         "normet_figure",
     } <= names
+    assert not (
+        {
+            "normet_start_deweather",
+            "normet_start_world_model",
+            "normet_start_shock_ssm",
+            "normet_start_normalise_iv",
+            "normet_start_climate_penalty",
+        }
+        & names
+    )
     said = asyncio.run(server.call_tool("normet_list_examples", {}))
     assert "my1" in str(said)
     with pytest.raises(Exception, match="no example"):

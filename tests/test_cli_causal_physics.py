@@ -471,7 +471,9 @@ def test_agent_tools_sync_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     tools.start_simex_deweather(
         "value", ["ws", "blh"], noise_sd={"blh": 0.3}, error_autocorr=0.7, data=str(inp)
     )
-    tools.start_world_model(["value"], ["ws", "blh"], data=str(inp), background="auto")
+    tools.start_do_all(
+        ["value"], ["ws", "blh"], data=str(inp), engine="world_model", background="auto"
+    )
 
     assert [k for k, _ in captured] == [
         "normalise_path",

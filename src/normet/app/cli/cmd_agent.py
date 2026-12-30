@@ -165,7 +165,7 @@ def _register(builder: CommandBuilder) -> None:
     @builder.command("verify-capsule")
     def verify_capsule_cmd(input: Path) -> None:
         """Verify manifest, filenames and digests. Exit nonzero for invalid archives."""
-        from ...agent.epistemic import verify_scientific_capsule
+        from ...core.epistemic import verify_scientific_capsule
 
         verification = verify_scientific_capsule(input)
         if not verification.ok:

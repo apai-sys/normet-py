@@ -15,10 +15,7 @@ from typing import Any, Literal, get_args
 import numpy as np
 import pandas as pd
 
-from ..core.exceptions import ConfigError, DataError, NormetError
-from ..pipeline.autopilot import AutopilotConfig, AutopilotResult, run_autopilot
-from ..utils._atomic import atomic_output
-from .epistemic import (
+from ..core.epistemic import (
     ClaimAuditResult,
     ClaimLedger,
     DiagnosticSignals,
@@ -29,9 +26,12 @@ from .epistemic import (
     export_scientific_capsule,
     verify_scientific_capsule,
 )
+from ..core.exceptions import ConfigError, DataError, NormetError
+from ..core.research_graph import AutonomyBudget, HypothesisNode, ResearchGraph
+from ..pipeline.autopilot import AutopilotConfig, AutopilotResult, run_autopilot
+from ..utils._atomic import atomic_output
 from .memory import DatasetFingerprint, EpisodicMemoryStore, MemoryPrior, fingerprint_dataframe
 from .readings import role
-from .research_graph import AutonomyBudget, HypothesisNode, ResearchGraph
 
 LabRole = Literal["architect", "acquisition", "executor", "skeptic", "publisher"]
 StudyType = Literal[

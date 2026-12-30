@@ -35,7 +35,7 @@ class BlockThirdParty:
             raise AssertionError(fullname)
 sys.meta_path.insert(0,BlockThirdParty())
 from normet.agent.assistant_kernel import AssistantPolicyGate,verify_reply_numeric_claims
-from normet.agent.research_graph import default_deweather_graph,ResearchGraph,AutonomyBudget
+from normet.core.research_graph import AutonomyBudget, ResearchGraph, default_deweather_graph
 assert verify_reply_numeric_claims('R2=0.91',['0.91'])['matched']==1
 graph=ResearchGraph.from_dict(default_deweather_graph('NO2').to_dict())
 graph.mark_running('data')

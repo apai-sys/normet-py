@@ -19,8 +19,6 @@ import pandas as pd
 import pytest
 
 from normet import (
-    HarmonicCounterfactual,
-    HonestDiDResult,
     conformal_effect_interval,
     conformal_inference,
     donut_hole_sensitivity,
@@ -40,6 +38,7 @@ from normet import (
     sdid,
     uncertainty_bands,
 )
+from normet.causal import HarmonicCounterfactual, HonestDiDResult
 from normet.causal._common import newey_west_se_mean, newey_west_se_slope
 
 DONORS = ["D1", "D2", "D3", "D4", "D5", "D6"]

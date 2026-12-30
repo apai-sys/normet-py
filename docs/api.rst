@@ -72,7 +72,7 @@ result is available as ``result.metadata["fit"]``. For ``icn`` (also
 control the checkpoint, resampling seed, context and direction.
 
 The shared result lives at ``normet.core.engine.CounterfactualResult``.
-The historical ``normet.CounterfactualResult`` continues to represent a
+The historical ``normet.foundation.CounterfactualResult`` continues to represent a
 Chronos forecast. Engine options are checked before use. Unsupported options
 raise ``ConfigError``. To add a local adapter, call
 ``register_engine(name, factory, aliases=())`` with a zero-argument factory
@@ -92,8 +92,10 @@ DML or cross-fitting with a world-model backend raises ``ConfigError``.
 Normalisation specifications
 ----------------------------
 
-The classes in :mod:`normet.core.specs` are also available as attributes
-of ``normet``. Pass any of the following keyword arguments to ``do_all``.
+The three base classes in :mod:`normet.core.specs` (``CausalMetSchema``,
+``ReferenceClimateSpec``, ``EngineSpec``) are re-exported on ``normet``;
+concrete engine spec subclasses live in :mod:`normet.core.specs`. Pass any
+of the following keyword arguments to ``do_all``.
 
 * ``schema`` takes a :class:`~normet.core.specs.CausalMetSchema`. Supply
   predictor columns only. The four meteorological roles and transport
@@ -121,6 +123,7 @@ of ``normet``. Pass any of the following keyword arguments to ``do_all``.
 .. code-block:: python
 
    import normet as nm
+   from normet.core.specs import TreeEngineSpec
 
    roles = nm.CausalMetSchema(
        local_dispersion=("ws", "wd"),
@@ -129,7 +132,7 @@ of ``normet``. Pass any of the following keyword arguments to ``do_all``.
        calendar=("hour", "weekday"),
    )
    reference = nm.ReferenceClimateSpec(stratify_by="hour")
-   engine = nm.TreeEngineSpec(backend="lightgbm", method="mc", n_samples=100)
+   engine = TreeEngineSpec(backend="lightgbm", method="mc", n_samples=100)
    out, model, prepared = nm.do_all(
        df, "NO2", schema=roles, climate_spec=reference,
        engine_spec=engine, split_method="ts", embargo=24,
@@ -408,12 +411,12 @@ times. The example assumes complete ``PM25`` and local ``blh`` records.
    import normet as nm
    import pandas as pd
 
-   weather = nm.parse_era5_synoptic_dataset(
+   weather = nm.io.parse_era5_synoptic_dataset(
        "pressure.nc", "surface.nc", lat=53.48, lon=-2.24,
    )
    station = station.assign(date=pd.to_datetime(station.date, utc=True))
    frame = station.merge(weather, on="date", how="left", validate="one_to_one")
-   schema = nm.build_exogenous_synoptic_schema(feedback_prone=("blh",))
+   schema = nm.io.build_exogenous_synoptic_schema(feedback_prone=("blh",))
    audit = nm.audit_aerosol_feedback(frame, "PM25", schema=schema, embargo=24)
    iv = nm.normalise_exogenous_iv(frame, "PM25", schema=schema, embargo=24)
 
@@ -432,12 +435,12 @@ Naive times denote UTC. Local wall times must carry their UTC offsets.
 
 .. code-block:: python
 
-   profiles = nm.read_blh_profiler(
+   profiles = nm.io.read_blh_profiler(
        "lidar.csv", time_col="timestamp", blh_col="mixing_height",
        height_unit="km", qa_col="valid", height_col="gate",
        temperature_col="temperature", temperature_unit="C",
    )
-   aligned = nm.align_profiler_to_station(profiles, frame)
+   aligned = nm.io.align_profiler_to_station(profiles, frame)
    calibration = nm.calibrate_met_errors(aligned, reference_col="blh_ref")
    fusion = nm.fuse_latent_blh(aligned, proxy_cols=["temperature_K_100m"])
    data = nm.AtmosphericDataset.from_normet_df(
@@ -496,10 +499,10 @@ causal identification.
    import normet as nm
 
    bench = nm.make_synthetic_benchmark("F7_aerosol_feedback", seed=12, n_days=30)
-   bundle = nm.OSSEBundle.from_benchmark(bench)
+   bundle = nm.eval.OSSEBundle.from_benchmark(bench)
    bundle.write("paired", format="csv")
-   paired = nm.OSSEBundle.read("paired")
-   scores = nm.benchmark_engines_matrix(
+   paired = nm.eval.OSSEBundle.read("paired")
+   scores = nm.eval.benchmark_engines_matrix(
        paired, ["world_model", "exogenous_iv"], threshold=45,
        train_fraction=0.4, fit_options={"world_model": {"seed": 12}},
    )

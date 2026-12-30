@@ -14,10 +14,10 @@ import numpy as np
 import pandas as pd
 
 from ..analysis.diagnostics import support_audit
+from ..core.epistemic import verify_scientific_capsule
 from ..core.exceptions import ConfigError, DataError
 from ..pipeline.autopilot import AutopilotConfig, AutopilotResult, run_autopilot
 from ..utils._atomic import atomic_output
-from .epistemic import verify_scientific_capsule
 
 
 @dataclass

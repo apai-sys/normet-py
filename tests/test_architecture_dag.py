@@ -21,7 +21,7 @@ LAYERS = (
     ("agent", "app", "gui"),
 )
 LEVEL = {name: i for i, layer in enumerate(LAYERS) for name in layer}
-KERNELS = {"agent/assistant_kernel.py", "core/research_graph.py", "agent/research_graph.py"}
+KERNELS = {"agent/assistant_kernel.py", "core/research_graph.py"}
 
 
 def _owners() -> dict[str, str]:
@@ -165,8 +165,6 @@ def test_subpackage_dag() -> None:
 @pytest.mark.parametrize("path", sorted(KERNELS))
 def test_stdlib_only(path: str) -> None:
     for line, module in _imports((ROOT / path).read_text(encoding="utf-8"), path):
-        if path == "agent/research_graph.py" and module == "normet.core.research_graph":
-            continue
         assert module.split(".")[0] in sys.stdlib_module_names, f"{path}:{line} imports {module}"
 
 

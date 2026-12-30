@@ -451,32 +451,44 @@ def test_mcp_tools_sync_async_and_path_sandbox(
         lambda: tools.tail_extremes(
             str(draws_in), threshold=15, out_path=str(outside / "leak.csv")
         ),
-        lambda: tools.start_normalise_iv("PM25", data=str(outside_in)),
-        lambda: tools.start_climate_penalty(
-            "PM25", ["blh"], "2022-01-01", "2022-01-10", data=str(outside_in)
+        lambda: tools.start_do_all("PM25", engine="iv", data=str(outside_in)),
+        lambda: tools.start_do_all(
+            "PM25",
+            ["blh"],
+            climate="dual_penalty",
+            static_start="2022-01-01",
+            static_end="2022-01-10",
+            data=str(outside_in),
         ),
-        lambda: tools.start_shock_ssm("PM25", ["blh"], data=str(outside_in)),
+        lambda: tools.start_do_all("PM25", ["blh"], engine="shock_ssm", data=str(outside_in)),
     ):
         with pytest.raises(PermissionError):
             forbidden()
 
-    # 3. Job-starting tools construct exact CLI argvs.
+    # 3. Job-starting tools construct exact CLI argvs via unified start_do_all.
     captured: list[tuple[str, list[str]]] = []
     monkeypatch.setattr(
         tools, "_start", lambda kind, argv, label: captured.append((kind, argv)) or f"job:{kind}"
     )
-    tools.start_normalise_iv("PM25", data=str(coupled_in), mode="control_function")
-    tools.start_climate_penalty(
+    tools.start_do_all("PM25", engine="iv", data=str(coupled_in), iv_mode="control_function")
+    tools.start_do_all(
         "PM25",
         ["blh", "z500"],
-        "2022-01-01",
-        "2022-01-10",
+        climate="dual_penalty",
+        static_start="2022-01-01",
+        static_end="2022-01-10",
         data=str(coupled_in),
         shifting_years=1,
         sampling="balanced",
     )
-    tools.start_shock_ssm(
-        "PM25", ["blh"], data=str(coupled_in), met_head="tree", allow_gaps=False, paired=False
+    tools.start_do_all(
+        "PM25",
+        ["blh"],
+        engine="shock_ssm",
+        data=str(coupled_in),
+        met_head="tree",
+        allow_gaps=False,
+        paired=False,
     )
     assert [k for k, _ in captured] == ["normalise_iv", "climate_penalty", "shock_ssm"]
     assert (
@@ -507,11 +519,9 @@ def test_mcp_tools_sync_async_and_path_sandbox(
     server = build_server(tools, toolset="all")
     names = {t.name for t in asyncio.run(server.list_tools())}
     assert {
+        "normet_start_do_all",
         "normet_audit_feedback",
-        "normet_start_normalise_iv",
-        "normet_start_climate_penalty",
         "normet_tail_extremes",
-        "normet_start_shock_ssm",
     } <= names
     raw = asyncio.run(
         server.call_tool("normet_audit_feedback", {"target": "PM25", "data": str(coupled_in)})

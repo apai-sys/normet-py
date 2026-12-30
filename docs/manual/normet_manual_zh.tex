@@ -2133,7 +2133,7 @@ claude mcp add normet -- normet-mcp          # Claude Code
 # Claude Desktop, claude_desktop_config.json:
 #   {"mcpServers": {"normet": {"command": "normet-mcp"}}}
 \end{lstlisting}
-服务器默认暴露精简核心集（14 个工具），并支持完整 45 工具研究面板，覆盖统一 \code{do-all} 引擎、
+服务器默认暴露精简核心集（14 个工具），并支持完整 41 工具研究面板，覆盖统一 \code{do-all} 引擎、
 分解、诊断与审计、合成控制、守恒 O\textsubscript{x} 与前体物体制归一化、Chronos ICN/插补/回测、
 轨迹足迹反演、合成基准、图件、报告以及 L4/L5 可审计研究与胶囊。每次拟合都是一条 \nm{}
 命令，跑在自己的
@@ -2141,7 +2141,7 @@ claude mcp add normet -- normet-mcp          # Claude Code
 它的命令行就是它的记录，离了助手也能再跑。助手拿到的是 \nm{} 对表格或结果的解读，不是数据；
 它只读 \code{\$NORMET\_MCP\_ROOTS}（默认是你的主文件夹）下的文件。服务器要求助手提议目标、
 预测变量和供体池时讲出理由，等你确认，并且只引用工具返回的数字。有一处默认值与 \nm{} 其余
-界面不同：服务器的 \code{start\_deweather} 快捷工具默认跑 \code{--chronos-mode icn}，而命令行和窗口默认跑 \code{deweather}；
+界面不同：服务器的 \code{start\_do\_all} 在 \code{engine="chronos"} 时默认跑 \code{--chronos-mode icn}，而命令行和窗口默认跑 \code{deweather}；
 任务的命令记录里写明了实际跑的是哪个。
 
 % ============================ APPENDICES ======================================

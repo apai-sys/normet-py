@@ -44,11 +44,11 @@ def _era5(n=24, start="2024-01-01"):
 
 def test_native_units_pressure_order_and_utc_join():
     pl, sl = _era5()
-    assert nm.ERA5_SYNOPTIC_LEVELS_DEFAULT == (500, 850)
-    frame = nm.parse_era5_synoptic_dataset(pl, sl.isel(time=slice(None, None, -1)))
+    assert nm.io.ERA5_SYNOPTIC_LEVELS_DEFAULT == (500, 850)
+    frame = nm.io.parse_era5_synoptic_dataset(pl, sl.isel(time=slice(None, None, -1)))
     assert str(frame.date.dt.tz) == "UTC"
     assert frame.date.is_monotonic_increasing
-    assert tuple(frame.columns[1:]) == nm.build_exogenous_synoptic_schema().exogenous_synoptic
+    assert tuple(frame.columns[1:]) == nm.io.build_exogenous_synoptic_schema().exogenous_synoptic
     for level in (500, 850):
         for var in "zuvw":
             expected = pl[var].sel(pressure_level=level).values
@@ -57,7 +57,7 @@ def test_native_units_pressure_order_and_utc_join():
             )
     np.testing.assert_array_equal(frame.ssrdc, sl.ssrdc.values / 3600)
     # Missing hours do not lengthen the accumulation interval.
-    subset = nm.parse_era5_synoptic_dataset(
+    subset = nm.io.parse_era5_synoptic_dataset(
         pl.isel(valid_time=[0, 12]), sl.isel(time=[0, 12]), accumulation_seconds=7200
     )
     assert subset.ssrdc.tolist() == [0, 300]
@@ -72,19 +72,19 @@ def test_combined_already_converted_and_pressure_pa():
     pl["ssrdc"] = sl.ssrdc.rename(time="valid_time")
     pl.ssrdc.attrs["units"] = "W m-2"
     pl["u"][0, 2] = np.nan
-    out = nm.parse_era5_synoptic_dataset(pl, levels=(850,))
+    out = nm.io.parse_era5_synoptic_dataset(pl, levels=(850,))
     np.testing.assert_array_equal(out.z850, pl.z[0])
     np.testing.assert_array_equal(out.ssrdc, sl.ssrdc)
     assert np.isnan(out.u850[2])
     assert "z500" not in out
-    roles = nm.build_exogenous_synoptic_schema(levels=(850,), feedback_prone=("ssrd", "blh"))
+    roles = nm.io.build_exogenous_synoptic_schema(levels=(850,), feedback_prone=("ssrd", "blh"))
     assert roles.feedback_prone == ("ssrd", "blh")
     assert tuple(out.columns[1:]) == roles.exogenous_synoptic
 
 
 def test_missing_ambiguous_or_unsafe_era5_fields():
     pl, sl = _era5()
-    parse = nm.parse_era5_synoptic_dataset
+    parse = nm.io.parse_era5_synoptic_dataset
     with pytest.raises(DataError, match="timestamps differ"):
         parse(pl, sl.isel(time=slice(1, None)))
     with pytest.raises(DataError, match="unique UTC"):
@@ -101,9 +101,9 @@ def test_missing_ambiguous_or_unsafe_era5_fields():
         parse(pl, sl, accumulation_seconds=0)
     for levels in ((), (500, 500), (925,)):
         with pytest.raises(ConfigError, match="levels"):
-            nm.build_exogenous_synoptic_schema(levels=levels)
+            nm.io.build_exogenous_synoptic_schema(levels=levels)
     with pytest.raises(ConfigError, match="conflicts"):
-        nm.build_exogenous_synoptic_schema(feedback_prone=("ssrdc",))
+        nm.io.build_exogenous_synoptic_schema(feedback_prone=("ssrdc",))
     for field, unit in [(pl.w, "m/s"), (pl.z, "K"), (sl.ssrdc, "kWh")]:
         old = field.attrs["units"]
         field.attrs["units"] = unit
@@ -117,7 +117,7 @@ def test_quarter_degree_grid_and_cyclic_longitude():
     pl = pl.expand_dims(latitude=[53.5, 53.25], longitude=[357.75, 358.0]).copy(deep=True)
     sl = sl.expand_dims(lat=[53.5, 53.25], lon=[-2.25, -2.0])
     pl.z.values[1, 0] *= 2
-    parse = nm.parse_era5_synoptic_dataset
+    parse = nm.io.parse_era5_synoptic_dataset
     with pytest.raises(ConfigError, match="lat and lon"):
         parse(pl, sl)
     out = parse(pl, sl, lat=53.26, lon=-2.24)
@@ -165,7 +165,7 @@ def test_cds_monthly_requests_and_local_netcdf(monkeypatch):
             )
 
     client = LocalCDS()
-    out = nm.fetch_era5_synoptic(
+    out = nm.io.fetch_era5_synoptic(
         sites={"MAN": (53.48, -2.24)}, date_from="2024-02-28", date_to="2024-03-01", client=client
     )
     assert [r["day"] for _, r in client.requests] == [["28", "29"], ["28", "29"], ["01"], ["01"]]
@@ -181,27 +181,27 @@ def test_optional_imports_are_local_and_actionable(monkeypatch, tmp_path, missin
     if missing == "cdsapi":
         pytest.importorskip("netCDF4")
     monkeypatch.setitem(sys.modules, missing, None)
-    assert nm.build_exogenous_synoptic_schema().exogenous_synoptic[-1] == "ssrdc"
-    ref = nm.read_blh_profiler(pd.DataFrame({"date": ["2023-12-01"], "blh": [100]}))
+    assert nm.io.build_exogenous_synoptic_schema().exogenous_synoptic[-1] == "ssrdc"
+    ref = nm.io.read_blh_profiler(pd.DataFrame({"date": ["2023-12-01"], "blh": [100]}))
     assert ref.blh_ref.iloc[0] == 100
     with pytest.raises(ImportError, match=f"pip install {missing}"):
         if missing == "pyarrow":
-            nm.read_blh_profiler(tmp_path / "example.parquet")
+            nm.io.read_blh_profiler(tmp_path / "example.parquet")
         elif missing == "cdsapi":
-            nm.fetch_era5_synoptic(
+            nm.io.fetch_era5_synoptic(
                 sites={"A": (0, 0)}, date_from="2023-01-01", date_to="2023-01-01"
             )
         else:
-            nm.parse_era5_synoptic_dataset(tmp_path / "example.nc")
+            nm.io.parse_era5_synoptic_dataset(tmp_path / "example.nc")
 
 
 def test_era5_to_forward_feedback_audit_and_iv():
     pl, sl = _era5(720)
-    df = nm.parse_era5_synoptic_dataset(pl, sl)
+    df = nm.io.parse_era5_synoptic_dataset(pl, sl)
     rng = np.random.default_rng(42)
     df["blh"] = 900 + 3 * (df.z850 - 1450) + rng.normal(0, 20, len(df))
     df["PM25"] = 45 - 0.03 * (df.blh - 900) + rng.normal(0, 3, len(df))
-    schema = nm.build_exogenous_synoptic_schema()
+    schema = nm.io.build_exogenous_synoptic_schema()
     assert not schema.inferred and schema.feedback_prone == ("blh",)
     audit = nm.audit_aerosol_feedback(df, "PM25", schema=schema, embargo=6)
     iv = nm.normalise_exogenous_iv(df, "PM25", schema=schema, embargo=6)
@@ -231,7 +231,7 @@ def test_profiler_formats_offsets_mask_and_missing(tmp_path, kind):
         raw.to_parquet(source, engine="pyarrow")
     else:
         source = raw
-    result = nm.read_blh_profiler(
+    result = nm.io.read_blh_profiler(
         source,
         time_col="t",
         site_col="id",
@@ -257,15 +257,15 @@ def test_profiles_in_kelvin_and_independent_blh_mask():
         }
     )
     kw = dict(height_col="height", temperature_col="temp", height_unit="km", temperature_unit="C")
-    out = nm.read_blh_profiler(df, **kw)
+    out = nm.io.read_blh_profiler(df, **kw)
     assert out.blh_ref.iloc[0] == 800 and np.isnan(out.blh_ref.iloc[1])
     np.testing.assert_allclose(out.temperature_K_100m, [291.15, 276.15])
     np.testing.assert_allclose(out.temperature_K_500m, [286.15, np.nan])
     assert "temperature_K_900m" not in out
-    only = nm.read_blh_profiler(df.drop(columns="blh"), blh_col=None, **kw)
+    only = nm.io.read_blh_profiler(df.drop(columns="blh"), blh_col=None, **kw)
     pd.testing.assert_frame_equal(only, out.drop(columns="blh_ref"))
     with pytest.raises(DataError, match="Duplicate profile height"):
-        nm.read_blh_profiler(pd.concat([df, df.iloc[:1]]), **kw)
+        nm.io.read_blh_profiler(pd.concat([df, df.iloc[:1]]), **kw)
 
 
 def test_profiler_alignment_by_site_one_event_once_no_lookahead():
@@ -276,7 +276,7 @@ def test_profiler_alignment_by_site_one_event_once_no_lookahead():
             "blh": [800, 400, 850],
         }
     )
-    ref = nm.read_blh_profiler(raw)
+    ref = nm.io.read_blh_profiler(raw)
     station = pd.DataFrame(
         {
             "date": list(pd.date_range("2020", periods=3, freq="h")) * 2,
@@ -284,32 +284,32 @@ def test_profiler_alignment_by_site_one_event_once_no_lookahead():
             "blh": np.arange(6) + 100,
         }
     )
-    exact = nm.align_profiler_to_station(ref, station)
+    exact = nm.io.align_profiler_to_station(ref, station)
     assert exact.blh_ref.dropna().tolist() == [400]
-    out = nm.align_profiler_to_station(ref, station, tolerance="2h")
+    out = nm.io.align_profiler_to_station(ref, station, tolerance="2h")
     np.testing.assert_allclose(out[out.site == "A"].blh_ref, [np.nan, 850, np.nan])
     np.testing.assert_allclose(out[out.site == "B"].blh_ref, [np.nan, 400, np.nan])
     assert "blh_ref" not in station and len(out) == len(station)
     with pytest.raises(DataError, match="Multi-site"):
-        nm.align_profiler_to_station(ref, station.drop(columns="site"))
+        nm.io.align_profiler_to_station(ref, station.drop(columns="site"))
     with pytest.raises(ConfigError, match="distinct"):
-        nm.align_profiler_to_station(ref, out)
+        nm.io.align_profiler_to_station(ref, out)
     with pytest.raises(ConfigError, match="tolerance"):
-        nm.align_profiler_to_station(ref, station, tolerance="-1h")
+        nm.io.align_profiler_to_station(ref, station, tolerance="-1h")
 
 
 def test_invalid_profiler_inputs():
     raw = pd.DataFrame({"date": ["2024-01-01"] * 2, "blh": [100, 200]})
     with pytest.raises(DataError, match="Conflicting"):
-        nm.read_blh_profiler(raw)
+        nm.io.read_blh_profiler(raw)
     with pytest.raises(DataError, match="Missing profiler"):
-        nm.read_blh_profiler(raw, qa_col="absent")
+        nm.io.read_blh_profiler(raw, qa_col="absent")
     with pytest.raises(DataError, match="timestamps"):
-        nm.read_blh_profiler(raw.assign(date="oops"))
+        nm.io.read_blh_profiler(raw.assign(date="oops"))
     with pytest.raises(ConfigError, match="height_unit"):
-        nm.read_blh_profiler(raw, height_unit="cm")
+        nm.io.read_blh_profiler(raw, height_unit="cm")
     with pytest.raises(ConfigError, match="temperature_col"):
-        nm.read_blh_profiler(raw, height_col="h")
+        nm.io.read_blh_profiler(raw, height_col="h")
 
 
 def test_profiler_to_calibration_fusion_and_atmospheric_dataset():
@@ -333,8 +333,8 @@ def test_profiler_to_calibration_fusion_and_atmospheric_dataset():
             "qa": np.arange(len(dates)) % 5 != 0,
         }
     )
-    ref = nm.read_blh_profiler(raw, height_col="height", temperature_col="temp")
-    aligned = nm.align_profiler_to_station(ref, station)
+    ref = nm.io.read_blh_profiler(raw, height_col="height", temperature_col="temp")
+    aligned = nm.io.align_profiler_to_station(ref, station)
     calibration = nm.calibrate_met_errors(aligned, reference_col="blh_ref")
     assert calibration.n_validation == 192 and calibration.rmse_after < calibration.rmse_before
     fusion = nm.fuse_latent_blh(aligned, proxy_cols=["temperature_K_100m"])
@@ -356,13 +356,13 @@ def test_valid_time_on_run_axis_prevents_lookahead():
     valid = sl.time.values
     forecast = sl.assign_coords(time=valid - delta, valid_time=("time", valid))
     pd.testing.assert_frame_equal(
-        nm.parse_era5_synoptic_dataset(pl, sl),
-        nm.parse_era5_synoptic_dataset(pl, forecast),
+        nm.io.parse_era5_synoptic_dataset(pl, sl),
+        nm.io.parse_era5_synoptic_dataset(pl, forecast),
     )
     with pytest.raises(DataError, match="timestamps differ"):
-        nm.parse_era5_synoptic_dataset(pl, sl.assign_coords(valid_time=("time", valid + delta)))
+        nm.io.parse_era5_synoptic_dataset(pl, sl.assign_coords(valid_time=("time", valid + delta)))
     with pytest.raises(DataError, match="one-dimensional"):
-        nm.parse_era5_synoptic_dataset(
+        nm.io.parse_era5_synoptic_dataset(
             pl, sl.assign_coords(valid_time=(("time", "step"), valid[:, None]))
         )
 
@@ -370,7 +370,7 @@ def test_valid_time_on_run_axis_prevents_lookahead():
 def test_era5_scalar_level_and_invalid_conversion_options():
     pl, sl = _era5()
     one = pl.sel(pressure_level=500)
-    parse = nm.parse_era5_synoptic_dataset
+    parse = nm.io.parse_era5_synoptic_dataset
     pd.testing.assert_frame_equal(parse(one, sl, levels=(500,)), parse(pl, sl, levels=(500,)))
     for seconds in (True, np.inf, np.nan, -1, "3600"):
         with pytest.raises(ConfigError, match="accumulation_seconds"):
@@ -388,11 +388,11 @@ def test_cds_rejects_invalid_sites_and_ranges_before_request():
     bad = pd.DataFrame({"site": ["A"], "lat": pd.array([None], dtype="Float64"), "lon": [1.0]})
     for sites in (bad, {"": (0, 0)}, {"A": (91, 0)}, {}):
         with pytest.raises(ConfigError, match="sites"):
-            nm.fetch_era5_synoptic(
+            nm.io.fetch_era5_synoptic(
                 sites=sites, date_from="2024-01-01", date_to="2024-01-02", client=object()
             )
     with pytest.raises(ConfigError, match="UTC dates"):
-        nm.fetch_era5_synoptic(
+        nm.io.fetch_era5_synoptic(
             sites={"A": (0, 0)},
             date_from="2024-01-01T01:00Z",
             date_to="2024-01-02",
@@ -410,25 +410,25 @@ def test_profiler_preserves_close_gates_and_ignores_incidental_index():
         }
     )
     kwargs = dict(height_col="h", temperature_col="t")
-    ref = nm.read_blh_profiler(raw.set_index("date", drop=False), **kwargs)
+    ref = nm.io.read_blh_profiler(raw.set_index("date", drop=False), **kwargs)
     assert ref.columns.is_unique
     assert ref["temperature_K_100.0011m"].item() == 280
     assert ref["temperature_K_100.0012m"].item() == 281
-    pd.testing.assert_frame_equal(ref, nm.read_blh_profiler(raw.set_index("date"), **kwargs))
+    pd.testing.assert_frame_equal(ref, nm.io.read_blh_profiler(raw.set_index("date"), **kwargs))
     with pytest.raises(DataError, match="real numeric"):
-        nm.read_blh_profiler(raw.assign(blh=True))
+        nm.io.read_blh_profiler(raw.assign(blh=True))
 
 
 def test_station_index_subsecond_boundaries_and_invalid_tolerance():
     dates = pd.date_range("2023", periods=3, freq="h", unit="s")
     station = pd.DataFrame({"blh": [100, 200, 300]}, index=dates)
     obs = pd.DataFrame({"date": [dates[0] + pd.Timedelta("1ns")], "blh": [1000]})
-    ref = nm.read_blh_profiler(obs, height_unit="ft")
-    exact = nm.align_profiler_to_station(ref, station)
+    ref = nm.io.read_blh_profiler(obs, height_unit="ft")
+    exact = nm.io.align_profiler_to_station(ref, station)
     assert exact.blh_ref.isna().all()
-    timed = nm.align_profiler_to_station(ref, station, tolerance="1h")
+    timed = nm.io.align_profiler_to_station(ref, station, tolerance="1h")
     np.testing.assert_allclose(timed.blh_ref, [np.nan, 304.8, np.nan])
     with pytest.raises(ConfigError, match="tolerance"):
-        nm.align_profiler_to_station(ref, station, tolerance="any")
+        nm.io.align_profiler_to_station(ref, station, tolerance="any")
     with pytest.raises(DataError, match="Duplicate"):
-        nm.align_profiler_to_station(ref, pd.concat([station, station]))
+        nm.io.align_profiler_to_station(ref, pd.concat([station, station]))

@@ -26,7 +26,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .epistemic import (
+    from ..core.epistemic import (
         CapsuleVerification,
         ClaimAuditResult,
         ClaimKind,
@@ -43,6 +43,14 @@ if TYPE_CHECKING:
         export_scientific_capsule,
         extract_diagnostic_signals,
         verify_scientific_capsule,
+    )
+    from ..core.research_graph import (
+        AutonomyBudget,
+        AutonomyLevel,
+        HypothesisNode,
+        NodeStatus,
+        ResearchGraph,
+        default_deweather_graph,
     )
     from .jobs import JobStore
     from .memory import (
@@ -76,14 +84,6 @@ if TYPE_CHECKING:
         SkepticReviewer,
         StudyType,
         SynthesisPublisher,
-    )
-    from .research_graph import (
-        AutonomyBudget,
-        AutonomyLevel,
-        HypothesisNode,
-        NodeStatus,
-        ResearchGraph,
-        default_deweather_graph,
     )
     from .tools import EXAMPLES, FIGURES, Tools
 
@@ -150,7 +150,7 @@ _EXPORTS = {
             "export_scientific_capsule",
             "verify_scientific_capsule",
         ],
-        ".epistemic",
+        "..core.epistemic",
     ),
     **dict.fromkeys(
         [
@@ -161,7 +161,7 @@ _EXPORTS = {
             "ResearchGraph",
             "default_deweather_graph",
         ],
-        ".research_graph",
+        "..core.research_graph",
     ),
 }
 __all__ = [

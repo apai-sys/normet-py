@@ -9,14 +9,12 @@ import pytest
 
 import normet
 from normet import (
-    DiurnalEIVAudit,
-    MetCalibrationResult,
-    SimexResult,
     add_met_physics_features,
     audit_diurnal_eiv,
     calibrate_met_errors,
     simex_deweather,
 )
+from normet.analysis.eiv import DiurnalEIVAudit, MetCalibrationResult, SimexResult
 from normet.core.exceptions import ConfigError, DataError
 
 
@@ -445,9 +443,6 @@ class TestAuditDiurnalEIV:
 
     def test_top_level_exports(self) -> None:
         for name in (
-            "MetCalibrationResult",
-            "SimexResult",
-            "DiurnalEIVAudit",
             "LatentBLHResult",
             "calibrate_met_errors",
             "simex_deweather",
@@ -455,6 +450,8 @@ class TestAuditDiurnalEIV:
             "fuse_latent_blh",
         ):
             assert hasattr(normet, name)
+        for result_cls in ("MetCalibrationResult", "SimexResult", "DiurnalEIVAudit"):
+            assert hasattr(normet.analysis, result_cls)
 
 
 class TestAutocorrelatedSimexAndLatentBLH:

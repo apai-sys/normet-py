@@ -1074,25 +1074,27 @@ def test_cross_frontend_parity_python_cli_gui_mcp_and_decompose(
             model_config={"method": "deweather", "estimate": "paired"},
         )
 
-    # 5. MCP Tools.start_deweather enforces the same ChronosRunSpec task_mode constraints
+    # 5. MCP Tools.start_do_all(engine="chronos") enforces the same ChronosRunSpec task_mode constraints
     from normet.agent.jobs import JobStore
 
     tools = Tools(store=JobStore(str(tmp_path / "jobs")), roots=[str(tmp_path)])
     with pytest.raises(ValueError, match="origin_forecast"):
-        tools.start_deweather(
+        tools.start_do_all(
             target="value",
-            met_vars=["ws"],
+            covariates=["ws"],
             data=str(src_csv),
-            method="icn",
+            engine="chronos",
+            chronos_mode="icn",
             task_mode="origin_forecast",
             direction="bidirectional",
         )
     with pytest.raises(ValueError, match="freeze_at"):
-        tools.start_deweather(
+        tools.start_do_all(
             target="value",
-            met_vars=["ws"],
+            covariates=["ws"],
             data=str(src_csv),
-            method="icn",
+            engine="chronos",
+            chronos_mode="icn",
             task_mode="pre_intervention_frozen",
         )
 

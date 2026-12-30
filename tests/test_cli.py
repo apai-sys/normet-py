@@ -3879,7 +3879,7 @@ def test_cli_figure_world_rollout_rebuilds_the_wide_blocks(monkeypatch, tmp_path
     from click.testing import CliRunner
 
     from normet.app.cli import _build_cli
-    from normet.world_model import plotting as wm_plotting
+    from normet.viz import world_model_plots as wm_plotting
 
     dates = pd.date_range("2023-01-01", periods=4, freq="h")
     table = tmp_path / "world_rollout.csv"
@@ -3986,8 +3986,8 @@ def test_cli_figure_separability_landscape_reads_the_archive(monkeypatch, tmp_pa
     from click.testing import CliRunner
 
     from normet.app.cli import _build_cli
+    from normet.viz import world_model_plots as wm_plotting
     from normet.world_model import latent_wm
-    from normet.world_model import plotting as wm_plotting
 
     table = tmp_path / "record.csv"
     pd.DataFrame(

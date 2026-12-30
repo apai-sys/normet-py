@@ -20,7 +20,12 @@ from normet.eval.benchmarks import (
     evaluate_benchmark,
     make_synthetic_benchmark,
 )
-from normet.eval.osse import OSSEBundle, benchmark_engines_matrix, evaluate_osse_counterfactual
+from normet.eval.osse import (
+    OSSEBundle,
+    OSSEMetrics,
+    benchmark_engines_matrix,
+    evaluate_osse_counterfactual,
+)
 
 F7 = "F7_aerosol_feedback"
 F8 = "F8_short_shock_1wk"
@@ -265,7 +270,7 @@ def test_hand_calculated_bias_and_predictive_causal_divergence() -> None:
         }
     )
     s = evaluate_osse_counterfactual(b, pred.iloc[::-1], threshold=7)
-    assert isinstance(s, nm.OSSEMetrics) and not s.unavailable
+    assert isinstance(s, OSSEMetrics) and not s.unavailable
     assert s.n == 4 and s.factual_r2 == 1
     assert s.cere == pytest.approx(np.sqrt(10 / 4))
     assert s.cere_pct == pytest.approx(100 * np.sqrt(2.5) / 8)
@@ -337,7 +342,7 @@ def test_optional_storage_is_lazy() -> None:
             """
 import sys
 import normet as nm
-assert nm.OSSEBundle and nm.OSSEMetrics
+assert nm.eval.OSSEBundle and nm.eval.OSSEMetrics
 assert not {"xarray", "netCDF4", "h5py"}.intersection(sys.modules)
 """,
         ],
@@ -369,7 +374,7 @@ def test_matrix_registry_alias_cutoff_and_no_truth(monkeypatch: pytest.MonkeyPat
             )
 
     registry.register_engine("probe", Probe, aliases=("external",))
-    scores = nm.benchmark_engines_matrix(
+    scores = nm.eval.benchmark_engines_matrix(
         _example(),
         ["external", "unknown"],
         train_fraction=0.5,

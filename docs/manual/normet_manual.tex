@@ -2754,7 +2754,7 @@ claude mcp add normet -- normet-mcp          # Claude Code
 # Claude Desktop, claude_desktop_config.json:
 #   {"mcpServers": {"normet": {"command": "normet-mcp"}}}
 \end{lstlisting}
-The server exposes a focused core profile (14 tools by default) and the full 45-tool
+The server exposes a focused core profile (14 tools by default) and the full 41-tool
 research surface covering unified \code{do-all} engines, decomposition, diagnostics and
 audits, synthetic control, conserved O\textsubscript{x} and regime-conditioned
 normalisations, Chronos ICN/imputation/backtesting, trajectory footprint inversion,
@@ -2766,8 +2766,8 @@ assistant is given \nm{}'s readings of a table or result, not the data; files ar
 only under \code{\$NORMET\_MCP\_ROOTS} (your home folder by default). The server asks the
 assistant to propose the target, predictors and donor pool with its reasons, to let you
 confirm them, and to quote only the numbers the tools return. One default differs from
-the rest of \nm{}: the server's \code{start\_deweather} shortcut defaults to
-\code{--chronos-mode icn} unless told
+the rest of \nm{}: when called with \code{engine="chronos"}, \code{start\_do\_all}
+defaults to \code{--chronos-mode icn} unless told
 otherwise, while the command line and the window default to \code{deweather};
 the job's recorded command line says which ran.
 

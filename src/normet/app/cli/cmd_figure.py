@@ -242,8 +242,8 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
             title=title,
         )
     if kind == "world-rollout":
+        from ...viz.world_model_plots import plot_rollout as plot_world_rollout
         from ...world_model.latent_wm import TrajectoryRolloutResult
-        from ...world_model.plotting import plot_rollout as plot_world_rollout
 
         if not isinstance(df.index, pd.DatetimeIndex):
             raise click.UsageError(
@@ -291,8 +291,10 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
             species=cfg.get("species"),
         )[0]
     if kind == "separability-landscape":
+        from ...viz.world_model_plots import (
+            plot_separability_landscape as plot_world_landscape,
+        )
         from ...world_model.latent_wm import SeparableWorldModel
-        from ...world_model.plotting import plot_separability_landscape as plot_world_landscape
 
         if not cfg.get("model_path"):
             raise click.UsageError(
