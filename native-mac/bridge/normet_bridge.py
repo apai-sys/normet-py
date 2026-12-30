@@ -699,7 +699,7 @@ def _model_entry(name: str, label: str, efforts: list[str], *, alive: bool | Non
 
 def _cli_agents() -> list[dict[str, Any]]:
     try:
-        cli = _mod("normet.gui.assistant_cli")
+        cli = _mod("normet.agent.assistant_cli")
     except Exception:  # noqa: BLE001
         return []
     return [{"id": a, "label": lbl, "binary": b, "installed": bool(cli.find_cli(b)), "models": [_model_entry(f"cli:{a}:{m}", m, list(cli.efforts(a, m))) for m in cli.models(a)]} for a, (b, lbl) in cli.AGENTS.items()]
@@ -712,7 +712,7 @@ def _assistant_providers(params: dict[str, Any]) -> dict[str, Any]:
         _assistant_module().load_servers()
     if params.get("fresh"):
         with contextlib.suppress(Exception):
-            _mod("normet.gui.assistant_cli").forget_model_cache()
+            _mod("normet.agent.assistant_cli").forget_model_cache()
     clusters, by_cluster, api_by_prov, providers = set(llm.hpc_clusters()), {}, {}, []
     for e in llm.hpc_forwards():
         by_cluster.setdefault(e["cluster"], []).append({"model": e["model"], "full_name": f"{e['cluster']}:{e['model']}", "port": e["local"], "alive": bool(llm._listening(e["local"]))})
@@ -756,7 +756,7 @@ def _turn_text(turn: Any) -> str:
 
 
 def _cli_answer(model: str, question: str, effort: str, stream: Any) -> dict[str, Any]:
-    cli = _mod("normet.gui.assistant_cli")
+    cli = _mod("normet.agent.assistant_cli")
     agent, _, name = model[4:].partition(":")
     if agent not in cli.AGENTS:
         raise ValueError(f"unknown command-line agent {agent!r}")
@@ -787,7 +787,7 @@ def _ask_common(params: dict[str, Any], *, streaming: bool) -> dict[str, Any]:
     if streaming and name.startswith("cli:"):
         known_cli: set[str] = set()
         with contextlib.suppress(Exception):
-            cli = _mod("normet.gui.assistant_cli")
+            cli = _mod("normet.agent.assistant_cli")
             known_cli = {f"cli:{a}:{m}" for a in cli.AGENTS for m in cli.models(a)}
         if name not in known_cli:
             raise ValueError(f"{name} is not a model of a command-line agent")
@@ -814,7 +814,7 @@ def _assistant_models(params: dict[str, Any]) -> dict[str, Any]:
     if provider.startswith("cli:"):
         agent = provider[4:]
         try:
-            cli = _mod("normet.gui.assistant_cli")
+            cli = _mod("normet.agent.assistant_cli")
         except Exception as exc:  # noqa: BLE001
             return {"provider": provider, "ok": False, "error": str(exc), "models": []}
         if params.get("refresh"):
@@ -2122,7 +2122,7 @@ _COMMANDS = [
     "scm run", "scm select-donors", "scm donut", "scm honest-did", "scm staggered", "scm screen", "scm prepare-panel",
     "transport cluster", "transport footprint", "transport invert", "transport invert-multisite",
     "chronos finetune", "chronos decompose", "chronos impute", "chronos pdp", "chronos attention", "chronos embed-sites",
-    "lab inspect-run", "lab autopilot", "lab study", "lab monitor", "lab verify-capsule", "lab benchmark", "lab world-benchmark",
+    "lab inspect-run", "lab verify-capsule", "lab benchmark", "lab world-benchmark",
     "figure", "report", "info",
 ]
 

@@ -124,9 +124,7 @@ def _build_cli() -> Any:
     cmd_foundation._register_chronos(chronos)
     cmd_diagnostics._register_chronos(chronos)
 
-    lab = builder.subgroup(
-        "lab", "Autopilot, preregistered studies, monitoring, capsules and benchmarks."
-    )
+    lab = builder.subgroup("lab", "Run inspection, scientific capsules and synthetic benchmarks.")
     cmd_agent._register(lab)
     cmd_analysis._register_benchmark(lab)
     cmd_world_model._register_benchmark(lab)

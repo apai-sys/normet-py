@@ -14,8 +14,6 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QObject, QThread, Signal
-
 from normet.agent.mcp_http import SERVER_NAME, ToolServer
 
 AGENTS: dict[str, tuple[str, str]] = {
@@ -271,43 +269,77 @@ def _mcp_cfg(server: ToolServer, **extra: Any) -> str:
     )
 
 
-class _Reader(QThread):
-    line = Signal(object)
+class _Signal:
+    """Minimal thread-safe Qt-compatible signal (no PySide6 dependency)."""
 
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._slots: list[Callable[..., Any]] = []
+
+    def connect(self, slot: Callable[..., Any], *_args: Any) -> None:
+        with self._lock:
+            self._slots.append(slot)
+
+    def disconnect(self, slot: Callable[..., Any] | None = None) -> None:
+        with self._lock:
+            if slot is None:
+                self._slots.clear()
+            else:
+                self._slots = [s for s in self._slots if s is not slot]
+
+    def emit(self, *args: Any) -> None:
+        with self._lock:
+            slots = list(self._slots)
+        for slot in slots:
+            slot(*args)
+
+
+class _Reader(threading.Thread):
     def __init__(self, proc: subprocess.Popen[str], chat: CliChat) -> None:
-        super().__init__()
-        self.proc, self.chat, self.raw = proc, chat, []
+        super().__init__(daemon=True)
+        self.proc = proc
+        self.chat = chat
+        self.raw: list[str] = []
+        self.line = _Signal()
+        self.finished = _Signal()
 
     def run(self) -> None:
         assert self.proc.stdout is not None
-        for text in self.proc.stdout:
-            if not (text := text.strip()):
-                continue
+        try:
             try:
-                self.line.emit(json.loads(text))
-            except ValueError:
-                self.raw.append(text)
-        self.proc.wait()
+                for text in self.proc.stdout:
+                    if not (text := text.strip()):
+                        continue
+                    try:
+                        self.line.emit(json.loads(text))
+                    except ValueError:
+                        self.raw.append(text)
+            except (OSError, ValueError):
+                pass
+            try:
+                self.proc.stdout.close()
+            except OSError:
+                pass
+            self.proc.wait()
+        finally:
+            self.finished.emit()
 
 
-class CliChat(QObject):
-    """Per-message CLI agent conversation bridging stdout JSON events to Qt signals."""
-
-    text, step, turn_done, failed, ended = (
-        Signal(str),
-        Signal(str),
-        Signal(object),
-        Signal(str),
-        Signal(),
-    )
+class CliChat:
+    """Per-message CLI agent conversation bridging stdout JSON events to callbacks."""
 
     def __init__(self, command: str, model: str, effort: str, server: ToolServer) -> None:
-        super().__init__()
+        self.text = _Signal()
+        self.step = _Signal()
+        self.turn_done = _Signal()
+        self.failed = _Signal()
+        self.ended = _Signal()
         self.command, self.model, self.effort, self.server = command, model, effort, server
         self.proc: subprocess.Popen[str] | None = None
         self.conversation: str | None = None
         self.workspace = tempfile.mkdtemp(prefix="normet-agent-")
-        self.interrupted, self._reader = False, None
+        self.interrupted = False
+        self._reader: _Reader | None = None
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -347,10 +379,11 @@ class CliChat(QObject):
             text=True,
             bufsize=1,
         )
-        self._reader = _Reader(self.proc, self)
-        self._reader.line.connect(self._event)
-        self._reader.finished.connect(self._done)
-        self._reader.start()
+        reader = _Reader(self.proc, self)
+        self._reader = reader
+        reader.line.connect(self._event)
+        reader.finished.connect(lambda r=reader: self._done(r))
+        reader.start()
         try:
             assert self.proc.stdin is not None
             if msg is not None:
@@ -363,10 +396,12 @@ class CliChat(QObject):
         if isinstance(e, dict):
             self.parse(e)
 
-    def _done(self) -> None:
+    def _done(self, reader: _Reader | None = None) -> None:
         self.after()
-        code = self.proc.returncode if self.proc is not None else 0
-        raw = self._reader.raw if self._reader is not None else []
+        active_reader = reader if reader is not None else self._reader
+        proc = active_reader.proc if active_reader is not None else self.proc
+        code = proc.returncode if proc is not None else 0
+        raw = active_reader.raw if active_reader is not None else []
         if code not in (0, None) and code > 0 and raw:
             self.failed.emit(f"{os.path.basename(self.command)}: " + " ".join(raw[-3:])[:500])
         self.ended.emit()
@@ -381,7 +416,13 @@ class CliChat(QObject):
                 self.proc.kill()
 
     def close(self) -> None:
+        for sig in (self.text, self.step, self.turn_done, self.failed, self.ended):
+            sig.disconnect()
         self.stop()
+        reader = self._reader
+        if reader is not None and reader.is_alive() and reader is not threading.current_thread():
+            reader.join(timeout=2.0)
+        self._reader = None
         shutil.rmtree(self.workspace, ignore_errors=True)
 
 

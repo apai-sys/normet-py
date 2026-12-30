@@ -248,16 +248,12 @@ response, instrument exogeneity and exclusion. The minimum training-fold
 partial F tests the weakest weather contrast after accounting for the
 clock. F below 10 or a minimum pooled out-of-fold R² below 0.15 sets
 ``weak_iv_warning``. The IV path and its difference stay missing.
-The ordinary series remains available. A successful Autopilot challenger
-does not change the primary series or clear its severe collider warning.
+The ordinary series remains available.
 
 The audit preserves the association rating in ``collider_severity`` even
 when ``severity`` is ``weak_iv``. A window without enough paired data
 reports its reason. To screen custom columns, pass ``schema=roles`` to
-``diagnose_normalisation`` or ``feedback_schema=roles`` to ``AutopilotConfig``.
-Autopilot compares daily trends over shared timestamps and keeps each
-route's original slope in ``arbitration["full_record_estimates"]`` when
-the IV comparison succeeds.
+``diagnose_normalisation``.
 
 Use :func:`~normet.analysis.feedback.partial_identification_bounds` with
 finite, date-aligned series in concentration units. Supply a baseline,

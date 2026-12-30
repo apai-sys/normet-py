@@ -13,6 +13,7 @@ import pytest
 
 import normet as nm
 from normet.analysis.verification import crps_from_quantiles, interval_score
+from normet.eval import evaluate_aggregate_forecast
 from normet.foundation import (
     ChronosEstimator,
     VintageForecastTable,
@@ -20,7 +21,6 @@ from normet.foundation import (
     brier_score,
     build_vintage_table_from_frame,
     chronos_backtest,
-    evaluate_aggregate_forecast,
     exceedance_probability,
     fit_aggregate_conformal_calibration,
     is_posthoc_weather,
@@ -1009,7 +1009,7 @@ def test_vintage_weather_is_matched_to_sites_by_name() -> None:
 
 def test_calibration_rows_are_never_scored_as_test_rows() -> None:
     from normet.core.exceptions import DataError
-    from normet.foundation.forecast_replay import _calibrate_and_package_origin_records
+    from normet.eval.forecast_replay import _calibrate_and_package_origin_records
 
     records = [{"observed": float(v)} for v in range(4)]
     raw_q = [np.array([v - 1.0, v, v + 1.0]) for v in range(4)]
@@ -1028,7 +1028,7 @@ def test_calibration_rows_are_never_scored_as_test_rows() -> None:
 
 
 def test_untraced_replay_and_shared_training_rows_leave_the_forecasts_alone(monkeypatch) -> None:
-    import normet.foundation.forecast_replay as replay
+    import normet.eval.forecast_replay as replay
 
     df = _make_synthetic_aq_frame(24 * 40, seed=2)
     kw = dict(covariates=["ws", "t2m"], models=("tree_direct_aggregate",), history_days=(7, 21))
@@ -1053,7 +1053,7 @@ def test_replay_imports_without_the_unix_resource_module(monkeypatch) -> None:
     import importlib.util
     import sys
 
-    import normet.foundation.forecast_replay as replay
+    import normet.eval.vintage as vintage
 
     real_import = builtins.__import__
 
@@ -1065,7 +1065,7 @@ def test_replay_imports_without_the_unix_resource_module(monkeypatch) -> None:
     monkeypatch.delitem(sys.modules, "resource", raising=False)
     monkeypatch.setattr(builtins, "__import__", no_resource)
     spec = importlib.util.spec_from_file_location(
-        "normet.foundation._replay_no_resource", replay.__file__
+        "normet.eval._vintage_no_resource", vintage.__file__
     )
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)

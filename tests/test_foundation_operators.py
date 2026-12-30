@@ -998,7 +998,7 @@ def test_chronos_backtest_metrics_and_calibration_closure() -> None:
 
 def test_crps_skill_is_measured_against_a_forecast_independent_reference() -> None:
     """The former reference was the forecast's own median, which a biased forecast beats."""
-    from normet.foundation.forecast_replay import (
+    from normet.eval.vintage import (
         climatology_quantiles,
         score_quantile_predictions,
         window_aggregates,

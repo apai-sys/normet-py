@@ -21,26 +21,15 @@ CORE_TOOLS = frozenset(
     }
 )
 
-_L5_METHODS = (
-    (
-        "start_lab_study",
-        "Start an offline preregistered study with independent review and a capsule.",
-    ),
-    ("memory_priors", "Retrieve advisory scientific precedents for a dataset fingerprint."),
-    ("monitor_check", "Evaluate a new batch for support drift and weather-adjusted anomalies."),
-)
-
-_L4_METHODS = (
+_EPISTEMIC_METHODS = (
     ("epistemic_audit", "Evaluate scientific diagnostic signals and return findings and verdict."),
-    ("start_autopilot", "Start an audited de-weathering, SCM or scenario job with capsule output."),
     ("export_capsule", "Export a checksummed scientific capsule under an allowed folder."),
     ("verify_capsule", "Verify capsule structure, manifest and every member without extraction."),
 )
 
 # Table-driven mapping from Tools method name -> concise MCP description.
 _MCP_METHODS: tuple[tuple[str, str], ...] = (
-    *_L4_METHODS,
-    *_L5_METHODS,
+    *_EPISTEMIC_METHODS,
     ("list_examples", "List bundled example tables; pass example=<name> to other tools."),
     (
         "inspect_data",

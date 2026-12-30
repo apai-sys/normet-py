@@ -17,7 +17,6 @@ from normet.core.epistemic import (
     extract_diagnostic_signals,
 )
 from normet.core.exceptions import ConfigError, DataError
-from normet.pipeline import AutopilotConfig, run_autopilot
 
 
 def _coupled(n=2400, seed=1234):
@@ -212,31 +211,6 @@ def test_diagnostics_and_refusal_distinguish_audit_from_correction():
     assert diagnose(df, audit_feedback=False).aerosol_feedback is None
 
 
-def test_autopilot_uses_raw_upper_air_data_and_keeps_primary(monkeypatch):
-    from normet.pipeline import autopilot
-
-    df, _ = _coupled(720)
-
-    def primary(study, backend):
-        assert study.met == ["blh"]
-        out = study.frame.set_index("date")[["PM25"]].rename(columns={"PM25": "normalised"})
-        return out, DiagnosticSignals(backend=backend, test_r2=0.9), {}
-
-    monkeypatch.setattr(autopilot, "_fit", primary)
-    config = AutopilotConfig(backend="world_model", allow_dml_challenger=False)
-    r = run_autopilot(df, "PM25", config=config)
-    assert r.signals.challenger_routes == ["exogenous_iv"]
-    assert r.signals.feedback_share > 0
-    assert r.signals.feedback_collider_severity == "high"
-    assert "exogenous_iv" in r.arbitration["estimates"]
-    assert "E_SEVERE_COLLIDER_UNCORRECTED" in r.summary()
-    np.testing.assert_array_equal(r.normalised.normalised, df.PM25)
-    json.dumps(r.to_dict(), allow_nan=False)
-    weak = run_autopilot(df.assign(z850=0), "PM25", config=config)
-    assert "exogenous_iv" not in weak.arbitration["estimates"]
-    assert "W_WEAK_EXOGENOUS_IV" in weak.summary()
-
-
 def test_engine_and_validation():
     engine = resolve_engine("exogenous_iv")
     assert engine.capabilities().supports_exogenous_iv
@@ -399,29 +373,3 @@ def test_second_stage_training_and_reference_are_forward_only(mode):
         np.testing.assert_allclose(
             updated.df[name].iloc[480:600] - result.df[name].iloc[480:600], 100
         )
-
-
-def test_custom_roles_are_routed_and_compared_only_on_shared_days():
-    df, _ = _coupled(720)
-    df = df.rename(columns={"z850": "upper_air", "blh": "mixing_depth"})
-    roles = nm.CausalMetSchema(exogenous_synoptic=("upper_air",), feedback_prone=("mixing_depth",))
-    cfg = AutopilotConfig(
-        backend="world_model",
-        n_cores=1,
-        allow_dml_challenger=False,
-        feedback_schema=roles,
-        model_config={"met_head": "linear", "met_interactions": False},
-        normalise_config={"n_samples": 12},
-    )
-    result = run_autopilot(df, "PM25", config=cfg)
-    assert result.signals.challenger_routes == ["exogenous_iv"]
-    assert result.arbitration["common_days"] == 20
-    daily = result.normalised.normalised.iloc[240:].resample("D").mean()
-    assert result.arbitration["estimates"]["world_model"] == pytest.approx(
-        nm.theil_sen(daily).slope
-    )
-    assert (
-        result.arbitration["full_record_estimates"]["world_model"]
-        == result.facts.get("trend").value
-    )
-    json.dumps(result.to_dict(), allow_nan=False)

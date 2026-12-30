@@ -15,6 +15,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.exceptions import IrregularIndexError as IrregularIndexError
+from ..utils.prepare import _CALENDAR_ENCODERS as _CALENDAR_ENCODERS
+from ..utils.prepare import add_calendar_covariates as add_calendar_covariates
 from .calibration import QuantileCalibration, calibrate_quantiles
 
 log = logging.getLogger(__name__)
@@ -33,14 +36,6 @@ _CHRONOS3_AGG_OVERRIDE_KWARGS: dict[str, Any] = {
     "symmetric_averaging": False,
     "context_upsampling": False,
     "trend_differencing": False,
-}
-_CALENDAR_ENCODERS: dict[str, Any] = {
-    "hour_sin": lambda i: np.sin(2 * np.pi * i.hour / 24.0),
-    "hour_cos": lambda i: np.cos(2 * np.pi * i.hour / 24.0),
-    "dow_sin": lambda i: np.sin(2 * np.pi * i.dayofweek / 7.0),
-    "dow_cos": lambda i: np.cos(2 * np.pi * i.dayofweek / 7.0),
-    "doy_sin": lambda i: np.sin(2 * np.pi * i.dayofyear / 365.25),
-    "doy_cos": lambda i: np.cos(2 * np.pi * i.dayofyear / 365.25),
 }
 
 
@@ -195,10 +190,6 @@ class InsufficientContextError(ValueError):
     """Raised when the conditioning window holds too little observed data to project from."""
 
 
-class IrregularIndexError(ValueError):
-    """Raised when the frame's timestamps are not uniformly spaced."""
-
-
 def to_regular_index(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
     """Reindex onto a gap-free grid, leaving missing rows as NaN.
 
@@ -229,16 +220,6 @@ def to_indexed_frame(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
         out.index = pd.to_datetime(out.index)
     out = out.sort_index().drop(columns=[c for c in ("set",) if c in out.columns])
     return to_regular_index(out, freq=freq)
-
-
-def add_calendar_covariates(df: pd.DataFrame) -> pd.DataFrame:
-    """Return ``df`` with the six cyclical calendar covariates appended."""
-    if not isinstance(df.index, pd.DatetimeIndex):
-        raise TypeError("add_calendar_covariates requires a DatetimeIndex")
-    out = df.copy()
-    for name, fn in _CALENDAR_ENCODERS.items():
-        out[name] = fn(out.index).astype(np.float32)
-    return out
 
 
 def _is_categorical(s: pd.Series) -> bool:
@@ -760,7 +741,7 @@ class ChronosEstimator:
         has_text: bool = False,
     ) -> dict[str, Any]:
         """Validate native aggregate forecast arguments against the loaded weights."""
-        from .forecast_replay import validate_aggregate_target
+        from ..eval.vintage import validate_aggregate_target
 
         validate_aggregate_target(aggregation, require_complete_window=require_complete_window)
         if has_text:
@@ -819,7 +800,7 @@ class ChronosEstimator:
         cross_learning: bool = False,
     ) -> np.ndarray:
         """Batched native aggregate forward passes returning ``(len(items), n_quantiles)``."""
-        from .forecast_replay import validate_aggregate_target
+        from ..eval.vintage import validate_aggregate_target
 
         agg = validate_aggregate_target(aggregation, require_complete_window=True)
         h = int(horizon)
@@ -1008,13 +989,13 @@ class ChronosEstimator:
             When ``vintage_df`` has multiple ensemble members, return individual
             member rows in addition to the ``"ensemble_mixture"`` row.
         """
-        from ._quantile_math import eval_quantile_function, mixture_quantiles
-        from .forecast_replay import (
+        from ..eval.vintage import (
             VintageForecastTable,
             _index_step_hours,
             normalize_weather_source,
             validate_aggregate_target,
         )
+        from ._quantile_math import eval_quantile_function, mixture_quantiles
 
         if target not in df.columns:
             raise KeyError(f"target column absent from frame: {target!r}")

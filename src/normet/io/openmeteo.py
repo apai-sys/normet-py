@@ -151,7 +151,7 @@ def fetch_openmeteo_vintage_forecasts(
 ) -> pd.DataFrame:
     """Fetch archived operational NWP forecasts from Open-Meteo Previous-Runs as a vintage table.
 
-    Returns a DataFrame directly accepted by :class:`normet.foundation.VintageForecastTable`
+    Returns a DataFrame directly accepted by :class:`normet.eval.VintageForecastTable`
     with columns ``site``, ``lat``, ``lon``, ``issue_time``, ``available_time``,
     ``valid_time``, ``lead_hours``, ``member``, ``weather_source='operational_forecast'``,
     and meteorological covariates.
@@ -168,7 +168,7 @@ def fetch_openmeteo_vintage_forecasts(
 
     With the default delay, ``lead_days=1`` is known at an origin only for the first
     18 h after it. A complete 24 h window therefore also needs ``lead_days=2``: keep
-    both (the default) and :class:`~normet.foundation.VintageForecastTable` takes the
+    both (the default) and :class:`~normet.eval.VintageForecastTable` takes the
     freshest forecast that had arrived for each hour.
     """
     leads = sorted({int(d) for d in lead_days})

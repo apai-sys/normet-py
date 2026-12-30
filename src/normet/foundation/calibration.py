@@ -5,13 +5,23 @@ from __future__ import annotations
 import logging
 import warnings
 from collections import deque
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from ..core.conformal import (
+    _SPAN,
+    COVERAGE_COLUMNS,
+    QuantileCalibration,
+    _conformal_threshold,
+    _one_sided_threshold,
+    _pava,
+    _round_q,
+    _uncertifiable,
+    fit_aggregate_conformal_calibration,
+)
 from ..core.exceptions import CalibrationWarning, ConfigError
 
 log = logging.getLogger(__name__)
@@ -20,23 +30,12 @@ __all__ = [
     "CalibratedEstimator",
     "QuantileCalibration",
     "calibrate_quantiles",
+    "fit_aggregate_conformal_calibration",
 ]
 
 DEFAULT_TOLERANCE = 0.10
 _MIN_MULTIPLES_PER_LEVEL = 30
 _MIN_INDEPENDENT_BLOCKS = 3
-_SPAN = (0.05, 0.95)
-COVERAGE_COLUMNS = (
-    "level",
-    "nominal_coverage",
-    "empirical_uncalibrated",
-    "empirical_calibrated",
-    "abs_deviation",
-)
-
-
-def _round_q(level: float) -> float:
-    return float(f"{level:.6g}")
 
 
 def _col(level: float) -> str:
@@ -56,177 +55,6 @@ def _required_levels(bands: Sequence[float]) -> set[float]:
         *bands,
         *(_round_q(1.0 - b) for b in bands),
     }
-
-
-def _conformal_threshold(errors: np.ndarray, nominal: float) -> float:
-    """Split-conformal half-width multiple at ``ceil((n + 1) * nominal)``.
-
-    If that order exceeds ``n``, the guarantee needs an infinite threshold. The
-    largest error is returned instead, and :func:`_uncertifiable` flags it.
-    """
-    if errors.size == 0:
-        return 1.0
-    order = min(max(int(np.ceil((errors.size + 1) * nominal)), 1), errors.size)
-    return float(np.sort(np.abs(errors))[order - 1])
-
-
-def _one_sided_threshold(errors: np.ndarray, level: float) -> float:
-    """Smallest ``t`` with ``P(e <= t) >= level`` in the split-conformal sense, signed ``e``."""
-    if errors.size == 0:
-        return 1.0
-    order = min(max(int(np.ceil((errors.size + 1) * level)), 1), errors.size)
-    return float(np.sort(errors)[order - 1])
-
-
-def _uncertifiable(n: int, level: float) -> bool:
-    """True when ``n`` exchangeable errors cannot certify ``level``: ``ceil((n+1) * level) > n``."""
-    return int(np.ceil((n + 1) * level - 1e-12)) > n
-
-
-def _pava(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Pool adjacent violators non-decreasing fit of ``values`` weighted by ``weights``."""
-    vals, wts = np.asarray(values, dtype=float), np.asarray(weights, dtype=float)
-    blocks: list[list[float]] = []
-    for v, w in zip(vals, wts, strict=False):
-        blocks.append([float(v * w), float(w), 1.0])
-        while len(blocks) > 1 and blocks[-1][0] / blocks[-1][1] < blocks[-2][0] / blocks[-2][1]:
-            s1, w1, c1 = blocks.pop()
-            s0, w0, c0 = blocks.pop()
-            blocks.append([s0 + s1, w0 + w1, c0 + c1])
-    out, filled = np.empty(vals.size), 0
-    for s, w, c in blocks:
-        size = int(round(c))
-        out[filled : filled + size] = s / w
-        filled += size
-    return out
-
-
-@dataclass
-class QuantileCalibration:
-    """Fitted split-conformal quantile correction and cross-validated coverage table."""
-
-    levels: tuple[float, ...]
-    threshold: list[float]
-    half_width_factor: list[float]
-    coverage: pd.DataFrame
-    warnings: tuple[str, ...]
-    method: str
-    n_points: int
-    n_blocks: int
-    threshold_lower: list[float] | None = None
-
-    def _lower(self, bi: int) -> float:
-        return float(
-            self.threshold[bi] if self.threshold_lower is None else self.threshold_lower[bi]
-        )
-
-    def __str__(self) -> str:  # pragma: no cover
-        bad = "none" if not self.warnings else ", ".join(self.warnings)
-        return f"quantile calibration ({self.method}): {self.n_points} held-out errors in {self.n_blocks} blocks over {len(self.levels)} band levels; levels off target: {bad}"
-
-    def rescale_block(self, block: np.ndarray, q_index: Callable[[float], int]) -> np.ndarray:
-        """Rescale a raw ``(n_native_quantiles, horizon)`` block around the median.
-
-        The scaling is symmetric unless the calibration was fitted with
-        ``tails="separate"``. Uncalibrated native quantile knots are interpolated
-        and extrapolated proportionally between/beyond the calibrated anchors so
-        the full native quantile grid stays non-crossing before mixture pooling.
-        """
-        idx_med = int(q_index(0.5))
-        med = block[idx_med]
-        span = (block[int(q_index(float(_SPAN[1])))] - block[int(q_index(float(_SPAN[0])))]) / 2.0
-        if not (span > 0).any():
-            return block
-        out = block.copy()
-        n_q = out.shape[0]
-        hi_anchors: dict[int, np.ndarray] = {idx_med: med}
-        lo_anchors: dict[int, np.ndarray] = {idx_med: med}
-        for bi, b in enumerate(self.levels):
-            i_hi = int(q_index(b))
-            i_lo = int(q_index(_round_q(1.0 - b)))
-            val_hi = med + span * self.threshold[bi]
-            val_lo = med - span * self._lower(bi)
-            out[i_hi] = val_hi
-            out[i_lo] = val_lo
-            if i_hi > idx_med:
-                hi_anchors[i_hi] = np.maximum(val_hi, med)
-            if i_lo < idx_med:
-                lo_anchors[i_lo] = np.minimum(val_lo, med)
-
-        # Interpolate intermediate native knots and scale outer tails proportionally
-        hi_keys = sorted(hi_anchors)
-        if len(hi_keys) >= 2:
-            for a_idx, c_idx in zip(hi_keys[:-1], hi_keys[1:], strict=True):
-                out[a_idx] = hi_anchors[a_idx]
-                out[c_idx] = hi_anchors[c_idx]
-                if c_idx - a_idx > 1:
-                    raw_gap = block[c_idx] - block[a_idx]
-                    cal_gap = hi_anchors[c_idx] - hi_anchors[a_idx]
-                    for m in range(a_idx + 1, c_idx):
-                        frac = np.where(
-                            raw_gap > 1e-12,
-                            np.clip(
-                                (block[m] - block[a_idx]) / np.maximum(raw_gap, 1e-12), 0.0, 1.0
-                            ),
-                            (m - a_idx) / float(c_idx - a_idx),
-                        )
-                        out[m] = hi_anchors[a_idx] + frac * cal_gap
-            top_idx = hi_keys[-1]
-            if top_idx < n_q - 1:
-                raw_top = block[top_idx] - med
-                scale_hi = np.where(
-                    raw_top > 1e-12,
-                    (hi_anchors[top_idx] - med) / np.maximum(raw_top, 1e-12),
-                    1.0,
-                )
-                for m in range(top_idx + 1, n_q):
-                    out[m] = hi_anchors[top_idx] + np.maximum(scale_hi, 0.0) * np.maximum(
-                        block[m] - block[top_idx], 0.0
-                    )
-            out[idx_med:] = np.maximum.accumulate(out[idx_med:], axis=0)
-
-        lo_keys = sorted(lo_anchors, reverse=True)
-        if len(lo_keys) >= 2:
-            for c_idx, a_idx in zip(lo_keys[:-1], lo_keys[1:], strict=True):
-                out[c_idx] = lo_anchors[c_idx]
-                out[a_idx] = lo_anchors[a_idx]
-                if c_idx - a_idx > 1:
-                    raw_gap = block[c_idx] - block[a_idx]
-                    cal_gap = lo_anchors[c_idx] - lo_anchors[a_idx]
-                    for m in range(a_idx + 1, c_idx):
-                        frac = np.where(
-                            raw_gap > 1e-12,
-                            np.clip(
-                                (block[m] - block[a_idx]) / np.maximum(raw_gap, 1e-12), 0.0, 1.0
-                            ),
-                            (m - a_idx) / float(c_idx - a_idx),
-                        )
-                        out[m] = lo_anchors[a_idx] + frac * cal_gap
-            bot_idx = lo_keys[-1]
-            if bot_idx > 0:
-                raw_bot = med - block[bot_idx]
-                scale_lo = np.where(
-                    raw_bot > 1e-12,
-                    (med - lo_anchors[bot_idx]) / np.maximum(raw_bot, 1e-12),
-                    1.0,
-                )
-                for m in range(bot_idx - 1, -1, -1):
-                    out[m] = lo_anchors[bot_idx] - np.maximum(scale_lo, 0.0) * np.maximum(
-                        block[bot_idx] - block[m], 0.0
-                    )
-            out[: idx_med + 1] = np.minimum.accumulate(out[: idx_med + 1][::-1], axis=0)[::-1]
-
-        # Preserve exact calibrated thresholds on requested band indices when separate tails
-        # cross the median on skewed distributions.
-        for bi, b in enumerate(self.levels):
-            i_hi = int(q_index(b))
-            i_lo = int(q_index(_round_q(1.0 - b)))
-            if self.threshold_lower is not None:
-                v_hi = med + span * self.threshold[bi]
-                v_lo = med - span * self._lower(bi)
-                out[i_hi] = np.maximum(v_hi, v_lo)
-                out[i_lo] = np.minimum(v_lo, v_hi)
-        return out
 
 
 def _fit_pass(

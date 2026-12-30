@@ -2740,7 +2740,7 @@ Command & Does \\
 \code{scm ...} & synthetic control (\code{run}, \code{select-donors}, \code{donut}, \code{honest-did}, \code{staggered}, \code{screen}, \code{prepare-panel}) \\
 \code{transport ...} & trajectory \code{cluster}, \code{footprint}, single-site \code{invert}, multi-receptor \code{invert-multisite} \\
 \code{chronos ...} & foundation-model \code{finetune}, \code{decompose} (ICN), \code{impute}, \code{pdp}, \code{attention}, \code{embed-sites} \\
-\code{lab ...} & \code{inspect-run}, \code{autopilot}, \code{study}, \code{monitor}, \code{verify-capsule}, \code{benchmark}, \code{world-benchmark} \\
+\code{lab ...} & \code{inspect-run}, \code{verify-capsule}, \code{benchmark}, \code{world-benchmark} \\
 \code{figure}, \code{report}, \code{info} & journal-sized figures, HTML/Markdown reports from a run archive, version and installed backends \\
 \bottomrule
 \end{tabular}
@@ -2754,11 +2754,11 @@ claude mcp add normet -- normet-mcp          # Claude Code
 # Claude Desktop, claude_desktop_config.json:
 #   {"mcpServers": {"normet": {"command": "normet-mcp"}}}
 \end{lstlisting}
-The server exposes a focused core profile (14 tools by default) and the full 41-tool
+The server exposes a focused core profile (14 tools by default) and the full 37-tool
 research surface covering unified \code{do-all} engines, decomposition, diagnostics and
 audits, synthetic control, conserved O\textsubscript{x} and regime-conditioned
 normalisations, Chronos ICN/imputation/backtesting, trajectory footprint inversion,
-synthetic benchmarks, figures, reports, and audited L4/L5 studies and capsules. Each fit
+synthetic benchmarks, figures, reports, and epistemic audits and capsules. Each fit
 is a \nm{} command run in its own
 process and folder (\code{\$NORMET\_MCP\_HOME}, \code{\textasciitilde/.normet/mcp} by
 default), so its command line is its record and runs again without the assistant. The

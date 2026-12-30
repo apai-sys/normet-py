@@ -471,3 +471,53 @@ def test_mcp_start_do_all_consolidation_and_strict_guards(monkeypatch: pytest.Mo
     for kwargs, needle in misuse_calls:
         with pytest.raises(ValueError, match=needle):
             tools.start_do_all(**kwargs)  # type: ignore[arg-type]
+
+
+def test_tier3_boundaries_l5_removed_eval_split_and_headless_assistant() -> None:
+    """Lock Tier-3 boundaries: L5+autopilot removed, forecast_replay in eval, headless assistant_cli."""
+    import importlib
+    import subprocess
+    import sys
+    import textwrap
+
+    for removed_mod in (
+        "normet.agent.orchestrator",
+        "normet.agent.memory",
+        "normet.agent.monitor",
+        "normet.pipeline.autopilot",
+        "normet.foundation.forecast_replay",
+        "normet.gui.assistant_cli",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(removed_mod)
+
+    # Forecast replay & vintage primitives live cleanly under normet.eval (L2).
+    assert nm.evaluate_aggregate_forecast is nm.eval.evaluate_aggregate_forecast
+    assert nm.eval.VintageForecastTable is nm.foundation.VintageForecastTable
+    assert not hasattr(nm.foundation, "evaluate_aggregate_forecast")
+
+    # Headless assistant_cli and reporting.commandlog import with zero PySide6 or normet.gui.
+    script = textwrap.dedent("""
+        import sys
+
+        class Blocker:
+            def find_module(self, name, path=None):
+                if name.split(".")[0] == "PySide6" or name == "normet.gui" or name.startswith("normet.gui."):
+                    raise ImportError(f"blocked: {name}")
+
+        sys.meta_path.insert(0, Blocker())
+        from normet.agent import assistant_cli
+        from normet.reporting import commandlog
+        assert assistant_cli.AGENTS and commandlog.SESSION_VERSION == 1
+    """)
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    # native-mac/bridge/normet_assistant.py has zero normet.gui or PySide6 references.
+    assist_src = (
+        Path(__file__).resolve().parents[1] / "native-mac" / "bridge" / "normet_assistant.py"
+    ).read_text(encoding="utf-8")
+    assert "normet.gui" not in assist_src
+    assert "PySide6" not in assist_src

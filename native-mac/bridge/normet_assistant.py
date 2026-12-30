@@ -1,6 +1,6 @@
 """Headless conversational assistant for normet's native macOS bridge.
 
-Drives subscription CLI agents (``normet.gui.assistant_cli``) or API/local models
+Drives subscription CLI agents (``normet.agent.assistant_cli``) or API/local models
 (``normet.agent.llm``) over normet's engine tools with polling events, Full automatic, and cards.
 """
 
@@ -18,17 +18,12 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-try:
-    from PySide6.QtCore import Qt
-except ImportError:  # pragma: no cover
-    Qt = None
-
+from normet.agent import assistant_cli as C
 from normet.agent import assistant_kernel as _K
 from normet.agent import assistant_loop as _loop
 from normet.agent import assistant_shared as _S
 from normet.agent import assistant_state as _ST
 from normet.core.i18n import written_language
-from normet.gui import assistant_cli as C
 
 # Re-exported shared constants & helpers.
 KERNEL_SLASH_COMMANDS = _K.KERNEL_SLASH_COMMANDS
@@ -378,7 +373,7 @@ def _native_jobs() -> list[dict[str, Any]]:
 
 
 def _command_entries(jobs: list[dict[str, Any]] | None) -> list[Any]:
-    cl = _mod("normet.gui.commandlog")
+    cl = _mod("normet.reporting.commandlog")
     entries: list[Any] = []
     for meta in jobs or []:
         if not isinstance(meta, dict) or not isinstance(argv := meta.get("argv"), list) or not argv:
@@ -421,7 +416,7 @@ def save_items(
                     continue
                 path = os.path.join(dest, "normet_session.py")
                 with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(_mod("normet.gui.commandlog").CommandLog(entries).script(title="A normet session, from the app's job history"))
+                    fh.write(_mod("normet.reporting.commandlog").CommandLog(entries).script(title="A normet session, from the app's job history"))
                 written.append(path)
             elif item == "session":
                 if not data_path or not os.path.isfile(data_path):
@@ -435,7 +430,7 @@ def save_items(
                 if "covariates" in cfg and "features" not in cfg:
                     cfg["features"] = cfg.pop("covariates")
                 path = os.path.join(dest, "normet_session.normet")
-                _mod("joblib").dump({"version": _mod("normet.gui._saved").VERSION, "saved": _mod("datetime").datetime.now().isoformat(timespec="seconds"), "label": os.path.basename(data_path), "df_raw": _mod("normet.io.tables").read_table(data_path), "config": cfg, "df_prep": getattr(run, "df_prep", None), "model": getattr(run, "model", None), "chronos": False, "trained_features": list(cfg.get("features") or []), "results": {"normalise": run.result} if run is not None and isinstance(run.result, _mod("pandas").DataFrame) else {}, "multiscale": None, "commands": list(_command_entries(jobs)), "ran": {}}, path, compress=3)
+                _mod("joblib").dump({"version": _mod("normet.reporting.commandlog").SESSION_VERSION, "saved": _mod("datetime").datetime.now().isoformat(timespec="seconds"), "label": os.path.basename(data_path), "df_raw": _mod("normet.io.tables").read_table(data_path), "config": cfg, "df_prep": getattr(run, "df_prep", None), "model": getattr(run, "model", None), "chronos": False, "trained_features": list(cfg.get("features") or []), "results": {"normalise": run.result} if run is not None and isinstance(run.result, _mod("pandas").DataFrame) else {}, "multiscale": None, "commands": list(_command_entries(jobs)), "ran": {}}, path, compress=3)
                 written.append(path)
             else:
                 skipped.append(f"{item} (not one of {', '.join(SAVE_ITEMS)})")
@@ -750,7 +745,7 @@ class Session:
             if self._chat is None:
                 raise RuntimeError(f"{agent} is not installed")
             for sig, slot in ((self._chat.text, self._on_cli_text), (self._chat.step, lambda s: self._emit("step", name=s)), (self._chat.turn_done, self._emit_usage), (self._chat.failed, self._on_cli_failed)):
-                sig.connect(slot) if Qt is None else sig.connect(slot, Qt.ConnectionType.DirectConnection)
+                sig.connect(slot)
 
     def _engine(self) -> Any:
         if self._given_tools is not None:

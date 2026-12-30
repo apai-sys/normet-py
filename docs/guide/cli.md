@@ -22,7 +22,7 @@ normet --help
 | `normet scm ...` | `run`, `staggered`, `donut`, `screen`, `select-donors`, `honest-did`, `prepare-panel` |
 | `normet transport ...` | `cluster`, `footprint`, `invert`, `invert-multisite` |
 | `normet chronos ...` | `finetune`, `impute`, `decompose`, `pdp`, `attention`, `embed-sites` |
-| `normet lab ...` | `autopilot`, `study`, `monitor`, `verify-capsule`, `inspect-run`, `benchmark`, `world-benchmark` |
+| `normet lab ...` | `verify-capsule`, `inspect-run`, `benchmark`, `world-benchmark` |
 | `normet figure INPUT` | Lay out any finished result table at a journal's print dimensions (`--preset elsevier\|nature\|copernicus\|acs`) |
 | `normet report RUN_PATH` | Render a saved run archive as an HTML or Markdown provenance report |
 | `normet info` | Show installed package version, dependencies and available backends |
@@ -116,11 +116,9 @@ normet chronos impute my_site.csv --target PM2.5 --met-vars ws,t2m,blh --out imp
 normet chronos decompose my_site.csv --target PM2.5 --met-vars ws,t2m,blh --out icn_decomp.csv
 normet chronos embed-sites panel.csv --value-col PM2.5 --out embeddings/
 
-# Autonomous workflows, capsules & benchmarks
-normet lab autopilot my_site.csv --target NO2 --covariates ws,t2m,blh --out autopilot_run/
-normet lab study my_site.csv --target NO2 --met-cols ws,t2m,blh --question "What is the daily trend?" --out study/
-normet lab verify-capsule study/capsule.zip
-normet lab monitor baseline.csv batch.csv --target NO2 --met-cols ws,t2m,blh --state monitor.json
+# Capsules, run inspection & benchmarks
+normet lab inspect-run runs/my_site.joblib
+normet lab verify-capsule capsule.zip
 normet lab benchmark --family F1_additive --out bench/
 normet lab world-benchmark --families F1_additive,F6_interaction_dial --out wm_bench.csv
 

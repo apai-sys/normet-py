@@ -213,6 +213,7 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "evaluate_benchmark",
         "make_synthetic_benchmark",
     ),
+    ".eval.forecast_replay": ("evaluate_aggregate_forecast",),
     ".foundation": (
         "AdaptiveConformalCalibrator",
         "ChronosEmbedder",
@@ -231,7 +232,6 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "decompose_icn_uncertainty",
         "detect_chronos_events",
         "embedding_projection",
-        "evaluate_aggregate_forecast",
         "frozen_policy_effect_interval",
         "icn_decompose",
         "normalise_in_context_multisite",

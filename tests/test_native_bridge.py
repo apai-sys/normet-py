@@ -1095,7 +1095,7 @@ def test_the_model_lists_are_the_window_s_lists(bridge, monkeypatch):
 
 
 def test_a_command_line_agent_lists_its_own_models(bridge):
-    from normet.gui import assistant_cli
+    from normet.agent import assistant_cli
 
     reply = bridge.handle(
         {"id": 1, "method": "assistant_models", "params": {"provider": "cli:claude-code"}}
@@ -1110,7 +1110,7 @@ def test_a_command_line_agent_lists_its_own_models(bridge):
 
 def test_a_command_line_agent_s_models_come_from_its_own_cli(bridge, monkeypatch):
     """agy's list is read from `agy models`, so a new model appears without a release."""
-    from normet.gui import assistant_cli
+    from normet.agent import assistant_cli
 
     assistant_cli.forget_model_cache()
     monkeypatch.setattr(assistant_cli, "find_cli", lambda command: "/tmp/fake-agy")

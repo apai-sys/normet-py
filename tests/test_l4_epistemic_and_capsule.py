@@ -281,3 +281,40 @@ def test_capsule_rejects_directory(tmp_path):
             artifacts=[tmp_path],
         )
     assert not (tmp_path / "bad.zip").exists()
+
+
+def test_epistemic_tools_sandbox_mcp_and_cli_verify_capsule(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from normet.agent import JobStore, Tools
+    from normet.app import mcp_server as m
+    from normet.app.cli import _build_cli
+
+    root = tmp_path / "permitted"
+    root.mkdir()
+    monkeypatch.setenv("NORMET_MCP_ROOTS", str(root))
+    tools = Tools(JobStore(str(root / "store")))
+    outside = str(tmp_path / "outside.csv")
+    for invoke in (
+        lambda: tools.verify_capsule(outside),
+        lambda: tools.export_capsule(str(root / "a.zip"), {}, artifacts=[outside]),
+        lambda: tools.export_capsule(outside, {}),
+    ):
+        with pytest.raises(PermissionError):
+            invoke()
+
+    assert json.loads(tools.epistemic_audit({}))["verdict"] == "CAVEATED"
+    path = tools.export_capsule(str(root / "a.zip"), {"test_r2": 0.9})
+    assert json.loads(tools.verify_capsule(path))["ok"]
+    assert len(m.CORE_TOOLS) == 14 and len(m._MCP_METHODS) + 1 == 37
+    registered = dict(m._MCP_METHODS).keys()
+    assert {"epistemic_audit", "export_capsule", "verify_capsule"} <= registered
+    for removed in ("start_autopilot", "start_lab_study", "memory_priors", "monitor_check"):
+        assert removed not in registered
+        assert not hasattr(tools, removed)
+
+    runner = CliRunner()
+    cli = _build_cli()
+    assert runner.invoke(cli, ["lab", "verify-capsule", path]).exit_code == 0
+    (root / "a.zip").write_bytes(b"corrupt")
+    assert runner.invoke(cli, ["lab", "verify-capsule", path]).exit_code != 0

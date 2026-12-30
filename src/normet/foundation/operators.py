@@ -1046,14 +1046,13 @@ def _chronos_backtest_aggregate(
     pollution_bins: Sequence[float] | None,
 ) -> dict[str, Any]:
     """Rolling complete-window aggregate backtest with vintage replay and conformal calibration."""
+    from ..core.conformal import fit_aggregate_conformal_calibration
     from ..core.exceptions import DataError
-    from ._quantile_math import mixture_quantiles
-    from .forecast_replay import (
+    from ..eval.vintage import (
         VintageForecastTable,
         _index_step_hours,
         climatology_quantiles,
         exceedance_probabilities,
-        fit_aggregate_conformal_calibration,
         format_threshold_tag,
         is_posthoc_weather,
         measure_resources,
@@ -1063,6 +1062,7 @@ def _chronos_backtest_aggregate(
         validate_aggregate_target,
         window_aggregates,
     )
+    from ._quantile_math import mixture_quantiles
     from .run_spec import resolve_model_revision
 
     agg = validate_aggregate_target(
@@ -1480,14 +1480,13 @@ def chronos_backtest(
     track_resources: bool = False,
 ) -> dict[str, Any]:
     """Rolling multi-horizon probabilistic verification and conformal calibration closure."""
+    from ..core.conformal import fit_aggregate_conformal_calibration
     from ..core.exceptions import DataError
-    from ._quantile_math import mixture_quantiles
-    from .forecast_replay import (
+    from ..eval.vintage import (
         VintageForecastTable,
         _index_step_hours,
         climatology_quantiles,
         exceedance_probabilities,
-        fit_aggregate_conformal_calibration,
         format_threshold_tag,
         is_posthoc_weather,
         measure_resources,
@@ -1495,6 +1494,7 @@ def chronos_backtest(
         score_quantile_predictions,
         stratified_forecast_metrics,
     )
+    from ._quantile_math import mixture_quantiles
     from .run_spec import resolve_model_revision
 
     if target not in df.columns:

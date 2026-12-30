@@ -16,9 +16,9 @@ from PySide6 import QtCore as Qc
 from PySide6 import QtGui as Qg
 from PySide6 import QtWidgets as Qw
 
+from normet.agent import assistant_cli, llm, readings
 from normet.agent import assistant_loop as _loop
 from normet.agent import assistant_shared as _sh
-from normet.agent import llm, readings
 from normet.agent.assistant_kernel import (
     KERNEL_SLASH_COMMANDS,
     expand_kernel_slash_command,
@@ -27,7 +27,7 @@ from normet.agent.assistant_kernel import (
 from normet.agent.mcp_http import ToolServer
 from normet.core.i18n import written_language
 
-from . import _code, assistant_cli, uilang
+from . import _code, uilang
 from ._widgets import WrappedLabel, cfg, hbox, make_btn, vbox
 from .chatview import ChatView, Look, composer_sheet
 from .theme import theme_manager
@@ -1771,6 +1771,16 @@ class _Welcome(Qw.QWidget):
             self.cards.append(card)
 
 
+class _QtCliRelay(Qc.QObject):
+    """Thread-safe Qt signal relay for headless :class:`~normet.agent.assistant_cli.CliChat`."""
+
+    text = Qc.Signal(str)
+    step = Qc.Signal(str)
+    turn_done = Qc.Signal(object)
+    failed = Qc.Signal(str)
+    ended = Qc.Signal()
+
+
 class AssistantDock(Qw.QDockWidget):
     """Dockable AI Assistant panel with model selector, slash menu, and proposal cards."""
 
@@ -2696,8 +2706,14 @@ class AssistantDock(Qw.QDockWidget):
                     error=True,
                 )
                 return
-            self._cli = cfg(
-                cli,
+            relay = _QtCliRelay(self)
+            cli.text.connect(relay.text.emit)
+            cli.step.connect(relay.step.emit)
+            cli.turn_done.connect(relay.turn_done.emit)
+            cli.failed.connect(relay.failed.emit)
+            cli.ended.connect(relay.ended.emit)
+            cfg(
+                relay,
                 on={
                     "text": self._cli_text_in,
                     "step": self._cli_step,
@@ -2706,6 +2722,8 @@ class AssistantDock(Qw.QDockWidget):
                     "ended": self._cli_ended,
                 },
             )
+            self._cli_relay = relay
+            self._cli = cli
             self._retried = False
         self._working(True)
         try:
@@ -2753,6 +2771,9 @@ class AssistantDock(Qw.QDockWidget):
         if self._cli is not None:
             self._cli.close()
             self._cli = None
+        if (relay := getattr(self, "_cli_relay", None)) is not None:
+            relay.deleteLater()
+            self._cli_relay = None
 
     def shutdown(self) -> None:
         self.stop()

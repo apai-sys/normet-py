@@ -6,9 +6,7 @@ import os
 
 import pytest
 
-pytest.importorskip("PySide6")
-
-from normet.gui import assistant_cli as ac  # noqa: E402
+from normet.agent import assistant_cli as ac
 
 
 class _Server:
@@ -126,3 +124,33 @@ def test_login_path_in_background_runs_once(monkeypatch):
 def test_stream_interrupted_wording():
     assert ac.stream_interrupted(ac.STREAM_INTERRUPTED)
     assert not ac.stream_interrupted("rate limited")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX executable script")
+def test_clichat_close_disconnects_signals_and_joins_reader(tmp_path):
+    """Audit regression: closing a running CliChat must not emit callbacks after close()."""
+    import sys
+
+    script = tmp_path / "slow-agent"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys, time\n"
+        "sys.stdin.read()\n"
+        "print(json.dumps({'type': 'system', 'session_id': 's1'}), flush=True)\n"
+        "time.sleep(5)\n"
+    )
+    script.chmod(0o755)
+
+    chat = ac.ClaudeChat(str(script), "sonnet", "", _Server())
+    after_close: list[str] = []
+    closed = False
+    chat.text.connect(lambda s: after_close.append(f"text:{s}") if closed else None)
+    chat.failed.connect(lambda s: after_close.append(f"failed:{s}") if closed else None)
+    chat.ended.connect(lambda: after_close.append("ended") if closed else None)
+
+    chat.send("hello", "sys")
+    closed = True
+    chat.close()
+    assert chat._reader is None
+    assert not chat.running()
+    assert after_close == []

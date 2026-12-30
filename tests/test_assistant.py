@@ -400,7 +400,7 @@ def _wait(qapp, until, timeout=60.0):
 
 
 def test_claude_and_codex_command_lines():
-    from normet.gui.assistant_cli import ClaudeChat, CodexChat, find_cli
+    from normet.agent.assistant_cli import ClaudeChat, CodexChat, find_cli
 
     server = ToolServer([])
     try:
@@ -444,7 +444,7 @@ def test_claude_and_codex_command_lines():
 
 
 def test_an_agent_process_end_to_end(qapp, tmp_path):
-    from normet.gui.assistant_cli import ClaudeChat
+    from normet.agent.assistant_cli import ClaudeChat
 
     script = tmp_path / "fake-claude"
     script.write_text(
@@ -475,7 +475,8 @@ def test_an_agent_process_end_to_end(qapp, tmp_path):
 def win(qapp, monkeypatch, tmp_path):
     from PySide6.QtCore import QSettings
 
-    from normet.gui import assistant, assistant_cli
+    from normet.agent import assistant_cli
+    from normet.gui import assistant
     from normet.gui.main_window import MainWindow
 
     ini = str(tmp_path / "normet-gui.ini")  # never the user's own settings
@@ -612,7 +613,8 @@ def test_train_and_normalise_through_the_tools(win, qapp):
 
 
 def test_unknown_agent_and_missing_key(win, qapp, monkeypatch):
-    from normet.gui import assistant, assistant_cli
+    from normet.agent import assistant_cli
+    from normet.gui import assistant
 
     dock = win.assistant
     monkeypatch.setattr(assistant, "find_key", lambda provider: None)
@@ -815,7 +817,7 @@ def test_add_a_server_says_why_it_will_not_close(win, qapp):
 
 # -- agy and Copilot ----------------------------------------------------------------------
 def test_agent_models_and_efforts(monkeypatch, tmp_path):
-    from normet.gui import assistant_cli as cli
+    from normet.agent import assistant_cli as cli
 
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "models_cache.json").write_text(
@@ -865,7 +867,7 @@ def test_agy_catalogue_splits_both_effort_spellings(monkeypatch) -> None:
     list working, so a separator that is not stripped leaves a phantom model
     (``.../gemini-4-neon:high``) beside the real one and the effort list empty.
     """
-    from normet.gui import assistant_cli as cli
+    from normet.agent import assistant_cli as cli
 
     listing = "\n".join(
         [
@@ -894,7 +896,7 @@ def test_agy_catalogue_splits_both_effort_spellings(monkeypatch) -> None:
 
 
 def test_copilot_command_line_and_events():
-    from normet.gui.assistant_cli import CopilotChat
+    from normet.agent.assistant_cli import CopilotChat
 
     server = ToolServer([llm.as_tool(_echo)])
     try:
@@ -934,7 +936,7 @@ def test_copilot_command_line_and_events():
 def test_agy_guard_allows_only_the_window(tmp_path):
     import subprocess
 
-    from normet.gui.assistant_cli import agy_guard
+    from normet.agent.assistant_cli import agy_guard
 
     hooks = agy_guard(str(tmp_path / "ws"), home="/h")
     with open(hooks) as fh:
@@ -962,7 +964,7 @@ def test_agy_guard_allows_only_the_window(tmp_path):
 
 
 def test_agy_registers_answers_and_is_asked_again_when_its_stream_breaks(qapp, tmp_path):
-    from normet.gui.assistant_cli import STREAM_INTERRUPTED, AgyChat
+    from normet.agent.assistant_cli import STREAM_INTERRUPTED, AgyChat
 
     calls = tmp_path / "calls.txt"
     script = tmp_path / "agy"

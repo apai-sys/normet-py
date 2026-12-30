@@ -18,8 +18,7 @@ from collections.abc import Callable
 from typing import Any, get_type_hints
 
 from ..agent.mcp_spec import (  # noqa: F401 - compatibility exports
-    _L4_METHODS,
-    _L5_METHODS,
+    _EPISTEMIC_METHODS,
     _MCP_METHODS,
     CORE_TOOLS,
 )
@@ -110,7 +109,7 @@ def _bind_tool(tools_cls: type, target: Any, method_name: str) -> Callable[..., 
 
 
 def build_server(tools: Any = None, toolset: str = "all") -> Any:
-    """Build the MCP server ('all' = 41 tools, 38 for L4, 34 for legacy providers, 'core' = 14)."""
+    """Build the MCP server ('all' = 37 tools, 34 for legacy providers, 'core' = 14)."""
     if toolset not in ("all", "core"):
         raise ValueError(f"Unknown toolset {toolset!r}; expected 'all' or 'core'.")
     from ..agent.tools import FIGURES, Tools
@@ -128,7 +127,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
     # drifts from the method it forwards to (one did, and every call then failed
     # with a TypeError on arguments Tools.start_do_all never had).
     for method_name, desc in _MCP_METHODS:
-        if (method_name, desc) in (*_L4_METHODS, *_L5_METHODS) and not callable(
+        if (method_name, desc) in _EPISTEMIC_METHODS and not callable(
             getattr(t, method_name, None)
         ):
             continue

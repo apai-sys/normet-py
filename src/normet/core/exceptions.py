@@ -19,3 +19,7 @@ class ConfigError(NormetError):
 
 class CalibrationWarning(UserWarning):
     """Emitted when a calibrated band's CV coverage still deviates from nominal."""
+
+
+class IrregularIndexError(ValueError):
+    """Raised when a time-series frame's timestamps are not uniformly spaced."""

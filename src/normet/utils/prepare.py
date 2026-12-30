@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,7 @@ __all__ = [
     "log1p_target",
     "expm1_columns",
     "compute_duan_smearing",
+    "add_calendar_covariates",
 ]
 
 _SET_LABELS = np.array(["training", "testing", "embargo"], dtype=object)
@@ -513,3 +514,24 @@ def compute_duan_smearing(
     return (
         float(np.mean(np.exp(np.clip(y_t[mask] - y_p[mask], -50.0, 50.0)))) if np.any(mask) else 1.0
     )
+
+
+_CALENDAR_ENCODERS: dict[str, Callable[[pd.DatetimeIndex], np.ndarray]] = {
+    "hour_sin": lambda i: np.sin(2 * np.pi * i.hour / 24.0),
+    "hour_cos": lambda i: np.cos(2 * np.pi * i.hour / 24.0),
+    "dow_sin": lambda i: np.sin(2 * np.pi * i.dayofweek / 7.0),
+    "dow_cos": lambda i: np.cos(2 * np.pi * i.dayofweek / 7.0),
+    "doy_sin": lambda i: np.sin(2 * np.pi * i.dayofyear / 365.25),
+    "doy_cos": lambda i: np.cos(2 * np.pi * i.dayofyear / 365.25),
+}
+
+
+def add_calendar_covariates(df: pd.DataFrame) -> pd.DataFrame:
+    """Return ``df`` with the six cyclical calendar covariates appended."""
+    if not isinstance(df.index, pd.DatetimeIndex):
+        raise TypeError("add_calendar_covariates requires a DatetimeIndex")
+    out = df.copy()
+    idx = df.index
+    for name, fn in _CALENDAR_ENCODERS.items():
+        out[name] = fn(idx).astype(np.float32)
+    return out

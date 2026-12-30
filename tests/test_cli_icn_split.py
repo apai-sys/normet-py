@@ -90,9 +90,6 @@ def test_cli_alias_and_command_order():
         "chronos": ["finetune", "decompose", "impute", "pdp", "attention", "embed-sites"],
         "lab": [
             "inspect-run",
-            "autopilot",
-            "study",
-            "monitor",
             "verify-capsule",
             "benchmark",
             "world-benchmark",

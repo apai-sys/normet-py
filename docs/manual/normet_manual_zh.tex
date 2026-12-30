@@ -2120,7 +2120,7 @@ normet info                     # version and the backends installed
 \code{scm ...} & 合成控制（\code{run}、\code{select-donors}、\code{donut}、\code{honest-did}、\code{staggered}、\code{screen}、\code{prepare-panel}） \\
 \code{transport ...} & 轨迹 \code{cluster}、\code{footprint}、单站 \code{invert}、跨受体联合 \code{invert-multisite} \\
 \code{chronos ...} & 基础模型 \code{finetune}、\code{decompose}（ICN）、\code{impute}、\code{pdp}、\code{attention}、\code{embed-sites} \\
-\code{lab ...} & \code{inspect-run}、\code{autopilot}、\code{study}、\code{monitor}、\code{verify-capsule}、\code{benchmark}、\code{world-benchmark} \\
+\code{lab ...} & \code{inspect-run}、\code{verify-capsule}、\code{benchmark}、\code{world-benchmark} \\
 \code{figure}, \code{report}, \code{info} & 出版级图件、由运行档案生成 HTML/Markdown 报告、版本与已装后端 \\
 \bottomrule
 \end{tabular}
@@ -2133,9 +2133,9 @@ claude mcp add normet -- normet-mcp          # Claude Code
 # Claude Desktop, claude_desktop_config.json:
 #   {"mcpServers": {"normet": {"command": "normet-mcp"}}}
 \end{lstlisting}
-服务器默认暴露精简核心集（14 个工具），并支持完整 41 工具研究面板，覆盖统一 \code{do-all} 引擎、
+服务器默认暴露精简核心集（14 个工具），并支持完整 37 工具研究面板，覆盖统一 \code{do-all} 引擎、
 分解、诊断与审计、合成控制、守恒 O\textsubscript{x} 与前体物体制归一化、Chronos ICN/插补/回测、
-轨迹足迹反演、合成基准、图件、报告以及 L4/L5 可审计研究与胶囊。每次拟合都是一条 \nm{}
+轨迹足迹反演、合成基准、图件、报告以及确定性认识论审计与科学胶囊。每次拟合都是一条 \nm{}
 命令，跑在自己的
 进程和文件夹（\code{\$NORMET\_MCP\_HOME}，默认 \code{\textasciitilde/.normet/mcp}）里，所以
 它的命令行就是它的记录，离了助手也能再跑。助手拿到的是 \nm{} 对表格或结果的解读，不是数据；

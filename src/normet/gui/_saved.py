@@ -13,11 +13,13 @@ from typing import Any
 import pandas as pd
 from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
+from ..reporting.commandlog import SESSION_SUFFIX as SUFFIX
+from ..reporting.commandlog import SESSION_VERSION as VERSION
 from . import _chronos, _settings
 from ._errors import read_error
 
 log = logging.getLogger(__name__)
-VERSION, SUFFIX, _STEPS = 1, ".normet", ("normalise", "decompose", "rolling", "pdp")
+_STEPS = ("normalise", "decompose", "rolling", "pdp")
 
 
 def _window_names(res: pd.DataFrame) -> pd.DataFrame:

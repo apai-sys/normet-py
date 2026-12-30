@@ -27,40 +27,25 @@ claude mcp add normet -- normet-mcp          # Claude Code
 Because each job is a CLI command, {doc}`cli` documents what the assistant can run.
 The desktop app has its own assistant panel, described in {doc}`gui`.
 
-## Audited studies and monitoring
+## Epistemic audit and scientific capsules
 
-The full toolset includes the L4 tools `normet_start_autopilot`,
+The full toolset includes three deterministic scientific guardrail tools:
 `normet_epistemic_audit`, `normet_export_capsule` and `normet_verify_capsule`.
-Three L5 tools add independent review, advisory memory and incremental checks.
 
-- `normet_start_lab_study` submits a local job. The architect freezes the
-  estimand and checks before execution. A separate reviewer receives structured
-  evidence and data without the executor's narrative. Inspect the report,
-  preregistration, amendments and red-team history in the job folder. A
-  successful process can still return **REFUSED**. Use **CAVEATED** results
-  only with the recorded limitations.
-- `normet_memory_priors` ranks earlier routes by dataset similarity. The SQLite
-  database contains bucketed fingerprints, aggregate diagnostics, issue codes
-  and study digests. Suggestions never waive the checks for the current data.
-  Study capsules may contain the original question and site labels, so handle
-  them separately from the memory database.
-- `normet_monitor_check` evaluates timestamps strictly after the saved UTC
-  watermark. Use one state file per baseline, model, site and target. A
-  sustained residual shift warrants an investigation of emissions, sensors and
-  model fit. The alert alone cannot establish a cause.
-
-Keep all explicit input, database, state and output paths under
-`NORMET_MCP_ROOTS`. Acquisition defaults to offline. Python callers can
-configure a named source through `AcquisitionRegistry.configure` with the
-corresponding `normet.io` keyword arguments and explicitly enable network
-access in `LabConfig`. Register a trusted local adapter with
-`requires_network=False` to supply a timestamped table offline.
+- `normet_epistemic_audit` evaluates structured diagnostic signals (held-out fit,
+  extrapolation rate, residual weather correlation, thermal mediation, diurnal
+  BLH EIV, aerosol feedback, climate penalty, and tail-mean divergence) and
+  returns a `CERTIFIED`, `CAVEATED`, or `REFUSED` verdict with explicit issue codes.
+- `normet_export_capsule` packages grounded evidence, facts, commands and
+  result artifacts into a SHA-256 checksummed `.zip` capsule under `NORMET_MCP_ROOTS`.
+- `normet_verify_capsule` checks archive structure, manifest and every member's
+  digest without extracting any files.
 
 ## Fewer tools, or a remote server
 
 `normet-mcp --toolset core` registers only the 14 tools of the standard
 de-weathering workflow (inspect, start, status, read, trend, figure, report)
-from the full set of 41. Fewer tools means a shorter menu for the assistant to choose
+from the full set of 37. Fewer tools means a shorter menu for the assistant to choose
 from; the omitted ones are the specialised analyses (Chronos and in-context
 de-weathering, conserved-Ox and regime normalisation, Shapley/ICN
 decomposition, benchmarks, met features, imputation and backtesting, event
