@@ -175,6 +175,7 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".causal": (
         "DeweatheredSCMResult",
+        "SCMDesignRecommendation",
         "TransportSCMResult",
         "bayesian_scm",
         "conformal_effect_interval",
@@ -193,6 +194,7 @@ _SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
         "plot_uncertainty_bands",
         "pre_trend_test",
         "prepare_panel",
+        "recommend_scm_design",
         "rmspe_ratio_test",
         "scm_all",
         "scm_diagnostics",

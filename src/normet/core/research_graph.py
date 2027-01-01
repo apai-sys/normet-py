@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from graphlib import TopologicalSorter
@@ -163,6 +165,46 @@ class ResearchGraph:
 
     def mark_blocked(self, node_id: str, evidence_summary: str = "") -> None:
         self._mark(node_id, "blocked", evidence_summary, "")
+
+    def commit_scm_design(
+        self,
+        recommendation: Mapping[str, Any] | Any,
+        *,
+        node_id: str = "design",
+        gate: Any = None,
+        target_id: str = "default",
+        confirmed: bool = False,
+        allow_its_fallback: bool = True,
+    ) -> HypothesisNode:
+        """Record an outcome-blind pre-cutoff SCM design decision on ``node_id``."""
+        if gate is not None:
+            gate.check_scientific_action(
+                "commit_scm_design",
+                target_id=target_id,
+                confirmed=confirmed,
+                raise_on_deny=True,
+            )
+        payload: dict[str, Any] = (
+            dict(recommendation.to_dict())
+            if hasattr(recommendation, "to_dict")
+            else dict(recommendation)
+            if isinstance(recommendation, Mapping)
+            else {}
+        )
+        backend = str(payload.get("backend") or "").strip()
+        if not backend:
+            raise ValueError("recommendation must define a non-empty 'backend'")
+        donors = list(payload.get("donors") or ())
+        reason = str(payload.get("reason") or "").strip()
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        summary = f"backend={backend} (donors={len(donors)})" + (f": {reason}" if reason else "")
+        if backend == "harmonic" and not allow_its_fallback:
+            self.mark_refuted(node_id, summary, digest)
+        else:
+            self.mark_supported(node_id, summary, digest)
+        return self.nodes[node_id]
 
     def branch_on_refutation(
         self, parent_id: str, replacement_nodes: Iterable[HypothesisNode]

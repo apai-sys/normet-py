@@ -21,7 +21,7 @@ from ._common import (
 
 OPT_SCM_COLS = "--date-col --unit-col --outcome-col"
 SCM_PANEL = "ascm|sdid|mcnnm|did|robust"
-SCM_ALL = f"{SCM_PANEL}|deweathered|transport|bayes|chronos"
+SCM_ALL = f"auto|{SCM_PANEL}|harmonic|deweathered|transport|bayes|chronos"
 
 
 def _register(builder: CommandBuilder) -> None:
@@ -60,6 +60,8 @@ def _register(builder: CommandBuilder) -> None:
                 raise click.BadParameter(
                     "--spillover-exposure is required with --backend transport"
                 )
+            kw["spillover_exposure"] = cfg["spillover_exposure"]
+        elif sb == "auto" and cfg.get("spillover_exposure"):
             kw["spillover_exposure"] = cfg["spillover_exposure"]
         if sb == "bayes":
             if cfg.get("draws") is not None:

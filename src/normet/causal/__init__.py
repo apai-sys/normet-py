@@ -51,7 +51,14 @@ from .harmonic import HarmonicCounterfactual, HarmonicCounterfactualResult
 from .inference import conformal_effect_interval, conformal_inference, rmspe_ratio_test
 from .panel import prepare_panel
 from .placebo import placebo_in_space, placebo_in_time
-from .prediagnostics import HonestDiDResult, PreTrend, honest_did_bounds, pre_trend_test
+from .prediagnostics import (
+    HonestDiDResult,
+    PreTrend,
+    SCMDesignRecommendation,
+    honest_did_bounds,
+    pre_trend_test,
+    recommend_scm_design,
+)
 from .run_scm import run_scm
 from .sdid import sdid
 from .spatial import (
@@ -122,8 +129,10 @@ __all__ = [
     "loo_weight_stability",
     "PreTrend",
     "HonestDiDResult",
+    "SCMDesignRecommendation",
     "pre_trend_test",
     "honest_did_bounds",
+    "recommend_scm_design",
     "bearing",
     "donor_spatial_summary",
     "donut_hole_sensitivity",

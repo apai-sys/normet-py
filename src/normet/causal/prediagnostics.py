@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.hac import low_frequency_slope
+from ..core.time_align import _align_timestamp
 from ..utils.logging import get_logger
 from ._common import (
     _att_noise_variance,
@@ -21,7 +23,14 @@ from ._common import (
 
 log = get_logger(__name__)
 
-__all__ = ["HonestDiDResult", "PreTrend", "honest_did_bounds", "pre_trend_test"]
+__all__ = [
+    "HonestDiDResult",
+    "PreTrend",
+    "SCMDesignRecommendation",
+    "honest_did_bounds",
+    "pre_trend_test",
+    "recommend_scm_design",
+]
 
 _DEFAULT_MIN_PERIODS = 5
 
@@ -505,4 +514,305 @@ def honest_did_bounds(
         pre_slope=pre_slope,
         n_pre=n_pre,
         n_post=n_post,
+    )
+
+
+@dataclass(frozen=True)
+class SCMDesignRecommendation:
+    """Outcome-blind pre-cutoff synthetic-control estimator & donor design decision."""
+
+    backend: str
+    backend_kwargs: dict[str, Any]
+    donors: tuple[Any, ...]
+    dropped_donors: tuple[Any, ...]
+    n_pre_treated: int
+    n_pre_complete: int
+    complete_case_loss: float
+    has_spillover_exposure: bool
+    convex_hull_outside: bool
+    reason: str
+    comparison_estimators: tuple[tuple[str, dict[str, Any]], ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary of the pre-registered SCM design."""
+        return {
+            "backend": self.backend,
+            "backend_kwargs": dict(self.backend_kwargs),
+            "donors": list(self.donors),
+            "dropped_donors": list(self.dropped_donors),
+            "n_pre_treated": int(self.n_pre_treated),
+            "n_pre_complete": int(self.n_pre_complete),
+            "complete_case_loss": float(self.complete_case_loss),
+            "has_spillover_exposure": bool(self.has_spillover_exposure),
+            "convex_hull_outside": bool(self.convex_hull_outside),
+            "reason": self.reason,
+            "comparison_estimators": [
+                [str(name), dict(kw)] for name, kw in self.comparison_estimators
+            ],
+        }
+
+
+def _truncate_endpoints_pre(
+    endpoints: pd.DataFrame, cutoff_raw: str | pd.Timestamp
+) -> pd.DataFrame:
+    """Physically slice trajectory endpoints to ``< cutoff_raw`` when dated."""
+    if isinstance(endpoints.index, pd.DatetimeIndex):
+        ts = _align_timestamp(cutoff_raw, pd.Series(endpoints.index))
+        return endpoints.loc[endpoints.index < ts].copy()
+    for col in ("date", "date_start", "receptor_date", "timestamp", "time"):
+        if col in endpoints.columns:
+            dt = pd.to_datetime(endpoints[col], errors="coerce")
+            if dt.notna().any():
+                ts = _align_timestamp(cutoff_raw, dt)
+                return endpoints.loc[dt < ts].copy()
+    return endpoints.copy()
+
+
+def recommend_scm_design(
+    df: pd.DataFrame,
+    *,
+    date_col: str = "date",
+    unit_col: str = "ID",
+    outcome_col: str = "value",
+    treated_unit: Any,
+    cutoff_date: str | pd.Timestamp,
+    donors: Sequence[Any] | None = None,
+    spillover_exposure: pd.DataFrame | str | None = None,
+    lat_col: str | None = None,
+    lon_col: str | None = None,
+    min_distance_km: float | None = None,
+    max_distance_km: float | None = None,
+    exclude_sectors: Sequence[str] | None = None,
+    endpoints: pd.DataFrame | None = None,
+    max_exposure_frac: float = 0.10,
+    min_complete_pre_rows: int = 12,
+    max_complete_case_loss: float = 0.50,
+) -> SCMDesignRecommendation:
+    """Select an SCM estimator and donor set using strictly pre-cutoff (``t < cutoff_date``) data.
+
+    By physically truncating ``df``, ``spillover_exposure``, and ``endpoints`` to
+    timestamps before ``cutoff_date`` on entry, this router enforces an outcome-blind
+    pre-analysis plan (zero post-treatment cherry-picking) and switches backends only
+    on structural identification preconditions:
+
+    1. **Zero qualifying donors**: ``"harmonic"`` (:class:`HarmonicCounterfactual` ITS).
+    2. **Gappy / staggered pre-period panel** (complete-case rows across treated and
+       kept donors below ``min_complete_pre_rows`` or complete-case loss above
+       ``max_complete_case_loss``): ``"mcnnm"`` with ``pre_holdout=True`` (or
+       ``"transport"`` wrapping ``scm_backend="mcnnm"`` when ``spillover_exposure`` is
+       supplied).
+    3. **Explicit plume spillover exposure**: ``"transport"`` wrapping ``"ascm"``.
+    4. **Balanced / near-complete panel**: ``"ascm"`` with ``demean=True`` (handles
+       both interior and out-of-convex-hull level offsets), paired with the four
+       canonical comparison estimators for post-fit concordance auditing.
+    """
+    req_cols = [date_col, unit_col, outcome_col]
+    if isinstance(spillover_exposure, str):
+        req_cols.append(spillover_exposure)
+    elif spillover_exposure is not None and not isinstance(spillover_exposure, pd.DataFrame):
+        raise TypeError("`spillover_exposure` must be a DataFrame, column name string, or None.")
+    if absent := [c for c in dict.fromkeys(req_cols) if c not in df.columns]:
+        raise KeyError(f"Column(s) not found in df: {absent}")
+    if (
+        treated_unit is None
+        or isinstance(treated_unit, (bool, np.bool_))
+        or (isinstance(treated_unit, str) and not treated_unit.strip())
+    ):
+        raise ValueError("`treated_unit` must be a non-empty unit identifier.")
+    if isinstance(min_complete_pre_rows, (bool, np.bool_)) or int(min_complete_pre_rows) < 3:
+        raise ValueError(
+            f"`min_complete_pre_rows` must be an integer >= 3, got {min_complete_pre_rows!r}"
+        )
+    if isinstance(max_complete_case_loss, (bool, np.bool_)) or not (
+        0.0 <= float(max_complete_case_loss) <= 1.0
+    ):
+        raise ValueError(
+            f"`max_complete_case_loss` must lie in [0, 1], got {max_complete_case_loss!r}"
+        )
+
+    dates_all = pd.to_datetime(df[date_col], errors="coerce")
+    valid_dates = dates_all.notna() & df[unit_col].notna()
+    if not bool(valid_dates.any()):
+        raise ValueError("No valid dated unit observations in `df`.")
+    cutoff_ts = _align_timestamp(cutoff_date, dates_all.loc[valid_dates])
+
+    # Hard physical causal boundary: discard all post-cutoff rows immediately.
+    pre = df.loc[valid_dates & (dates_all < cutoff_ts)].copy()
+    del df
+    if pre.empty:
+        raise ValueError("No pre-cutoff observations available before `cutoff_date`.")
+    pre[date_col] = pd.to_datetime(pre[date_col])
+
+    panel_pre = pre.pivot_table(
+        index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean"
+    ).sort_index()
+    treated_key = treated_unit
+    if treated_key not in panel_pre.columns:
+        raise ValueError(f"Treated unit {treated_unit!r} absent in pre-cutoff period.")
+
+    y_tr = pd.to_numeric(panel_pre[treated_key], errors="coerce").to_numpy(dtype=float)
+    tr_fin = np.isfinite(y_tr)
+    n_pre_treated = int(tr_fin.sum())
+    if n_pre_treated < 3:
+        raise ValueError(
+            f"Treated unit {treated_unit!r} has only {n_pre_treated} finite pre-cutoff rows (at least 3 required)."
+        )
+
+    wanted = list(panel_pre.columns) if donors is None else list(dict.fromkeys(donors))
+    raw_pool = [u for u in wanted if u != treated_key]
+    present_pool: list[Any] = []
+    dropped: list[Any] = []
+    for u in raw_pool:
+        if u not in panel_pre.columns:
+            dropped.append(u)
+            continue
+        col_u = pd.to_numeric(panel_pre[u], errors="coerce").to_numpy(dtype=float)
+        if not bool(np.isfinite(col_u).any()):
+            dropped.append(u)
+        else:
+            present_pool.append(u)
+
+    do_spatial = any(
+        opt is not None for opt in (min_distance_km, max_distance_km, exclude_sectors, endpoints)
+    )
+    if do_spatial and present_pool:
+        from .spatial import screen_donors
+
+        ep_pre = _truncate_endpoints_pre(endpoints, cutoff_date) if endpoints is not None else None
+        scr = screen_donors(
+            pre,
+            present_pool,
+            treated_key,
+            unit_col=unit_col,
+            lat_col=lat_col or "lat",
+            lon_col=lon_col or "lon",
+            min_distance_km=min_distance_km,
+            max_distance_km=max_distance_km,
+            exclude_sectors=exclude_sectors,
+            endpoints=ep_pre,
+            max_exposure_frac=max_exposure_frac,
+        )
+        kept = list(scr["kept_donors"])
+        for d_u in scr["dropped_donors"]:
+            if d_u not in dropped:
+                dropped.append(d_u)
+    else:
+        kept = present_pool
+
+    if not kept:
+        return SCMDesignRecommendation(
+            backend="harmonic",
+            backend_kwargs={},
+            donors=(),
+            dropped_donors=tuple(dropped),
+            n_pre_treated=n_pre_treated,
+            n_pre_complete=n_pre_treated,
+            complete_case_loss=0.0,
+            has_spillover_exposure=False,
+            convex_hull_outside=False,
+            reason="no_qualifying_donors: falling back to single-unit HarmonicCounterfactual (ITS).",
+            comparison_estimators=(),
+        )
+
+    sub_pre = panel_pre[[*kept, treated_key]].apply(pd.to_numeric, errors="coerce")
+    n_pre_complete = int(sub_pre.dropna(how="any").shape[0])
+    loss = float(np.clip(1.0 - (n_pre_complete / float(n_pre_treated)), 0.0, 1.0))
+
+    tr_mean = float(np.mean(y_tr[tr_fin]))
+    donor_means = sub_pre[kept].mean(axis=0).dropna().to_numpy(dtype=float)
+    hull_out = bool(
+        donor_means.size > 0
+        and (tr_mean < float(np.min(donor_means)) or tr_mean > float(np.max(donor_means)))
+    )
+
+    has_spillover = False
+    pre_exp_varies = False
+    if spillover_exposure is not None:
+        has_spillover = True
+        if isinstance(spillover_exposure, str):
+            exp_pre = pre.pivot_table(
+                index=date_col, columns=unit_col, values=spillover_exposure, aggfunc="mean"
+            )
+        else:
+            exp_work = spillover_exposure.copy()
+            if not isinstance(exp_work.index, pd.DatetimeIndex):
+                d_key = date_col if date_col in exp_work.columns else "date"
+                if d_key in exp_work.columns:
+                    exp_work = exp_work.set_index(d_key)
+                elif pd.api.types.is_numeric_dtype(exp_work.index.dtype):
+                    raise ValueError(
+                        "`spillover_exposure` DataFrame must have a DatetimeIndex or date column."
+                    )
+                exp_work.index = pd.to_datetime(exp_work.index, errors="raise")
+            exp_ts = _align_timestamp(cutoff_date, pd.Series(exp_work.index))
+            exp_pre = exp_work.loc[exp_work.index < exp_ts]
+        present_exp_cols = [d_u for d_u in kept if d_u in exp_pre.columns]
+        if present_exp_cols and not exp_pre.empty:
+            exp_vals = (
+                exp_pre[present_exp_cols]
+                .apply(pd.to_numeric, errors="coerce")
+                .to_numpy(dtype=float)
+            )
+            fin_exp = exp_vals[np.isfinite(exp_vals)]
+            pre_exp_varies = bool(fin_exp.size >= 2 and float(np.ptp(fin_exp)) > 1e-12)
+
+    min_req = int(min_complete_pre_rows)
+    gappy = (
+        (n_pre_complete < 3)
+        or (n_pre_treated >= min_req and n_pre_complete < min_req)
+        or (loss > float(max_complete_case_loss))
+    )
+    comp_specs: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("ascm", {"demean": True}),
+        ("sdid", {}),
+        ("mcnnm", {"pre_holdout": True}),
+        ("did", {}),
+    )
+
+    if gappy:
+        if has_spillover:
+            backend = "transport"
+            b_kw: dict[str, Any] = {"scm_backend": "mcnnm"}
+            reason = (
+                f"gappy_pre_panel_with_spillover: complete pre-rows={n_pre_complete}/{n_pre_treated} "
+                f"(loss={loss:.1%}) and spillover_exposure provided -> transport_adjusted_scm(scm_backend='mcnnm')."
+            )
+        else:
+            backend = "mcnnm"
+            b_kw = {"pre_holdout": True}
+            reason = (
+                f"gappy_pre_panel: complete pre-rows={n_pre_complete}/{n_pre_treated} "
+                f"(loss={loss:.1%}) -> scm_mcnnm(pre_holdout=True)."
+            )
+    elif has_spillover:
+        backend = "transport"
+        b_kw = {"scm_backend": "ascm"}
+        exp_note = (
+            "pre-cutoff exposure varies (baseline transport slope identifiable)"
+            if pre_exp_varies
+            else "pre-cutoff exposure flat/zero (baseline transport slope unidentified)"
+        )
+        reason = f"spillover_exposure_present ({exp_note}) -> transport_adjusted_scm(scm_backend='ascm')."
+    else:
+        backend = "ascm"
+        b_kw = {"demean": True}
+        hull_note = (
+            "treated pre-mean outside donor range (intercept-de-meaned ASCM required)"
+            if hull_out
+            else "balanced pre-panel within donor range"
+        )
+        reason = f"canonical_pre_panel ({hull_note}, complete={n_pre_complete}/{n_pre_treated}) -> scm_ascm(demean=True)."
+
+    return SCMDesignRecommendation(
+        backend=backend,
+        backend_kwargs=b_kw,
+        donors=tuple(kept),
+        dropped_donors=tuple(dropped),
+        n_pre_treated=n_pre_treated,
+        n_pre_complete=n_pre_complete,
+        complete_case_loss=loss,
+        has_spillover_exposure=has_spillover,
+        convex_hull_outside=hull_out,
+        reason=reason,
+        comparison_estimators=comp_specs,
     )

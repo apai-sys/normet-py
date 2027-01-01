@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from ..utils.prepare import _CALENDAR_ENCODERS
+from ._icn_pool import _lhs_index_matrix, _weather_rank_order
 from .calibration import QuantileCalibration, calibrate_quantiles
 
 
@@ -267,6 +268,9 @@ def deweather(
         raise self._no_context_error("de-weathering")
     met_vals = df[met].to_numpy() if met else None
     eff_samples = n_samples if met else 1
+    met_pool_ref: np.ndarray | int | None = (
+        (_weather_rank_order(met_vals) if eff_samples > 1 else n) if met_vals is not None else None
+    )
 
     def project(
         frame: pd.DataFrame, spans: list[tuple[int, int]], skipped: set, flip: bool
@@ -277,15 +281,20 @@ def deweather(
             cut = cut_of(s)
             past, future = frame.iloc[max(0, cut - ctx) : cut], frame.iloc[cut:e]
             hist = past[target].to_numpy()
+            idx_mat = (
+                _lhs_index_matrix(met_pool_ref, eff_samples, len(future), rng)
+                if met_pool_ref is not None
+                else None
+            )
             draws = []
             for done in range(0, eff_samples, self.batch_size):
                 items = []
-                for _ in range(min(self.batch_size, eff_samples - done)):
-                    if met_vals is None:
+                for j in range(done, min(done + self.batch_size, eff_samples)):
+                    if met_vals is None or idx_mat is None:
                         items.append((hist, past, future))
                         continue
                     sf = future.copy()
-                    sf[met] = met_vals[rng.integers(0, n, size=len(future))]
+                    sf[met] = met_vals[idx_mat[j]]
                     items.append((hist, past, sf))
                 draws.append(self._forecast_blocks(items, cols, e - cut))
             # (K, levels, h); the burn-in hours are dropped

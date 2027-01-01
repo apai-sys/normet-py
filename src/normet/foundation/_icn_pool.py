@@ -21,6 +21,113 @@ def _reverse_frame(df: pd.DataFrame) -> pd.DataFrame:
     return rev
 
 
+def _stratified_choice(
+    candidates: np.ndarray | int, n_draws: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Draw ``n_draws`` indices with exact uniform marginals via 1-D randomized stratification."""
+    if isinstance(n_draws, (bool, np.bool_)) or int(n_draws) < 1:
+        raise ValueError(f"n_draws must be an integer >= 1, got {n_draws!r}")
+    if isinstance(candidates, (bool, np.bool_)):
+        raise TypeError("candidates must be a positive integer or 1-D array, not bool")
+    k = int(n_draws)
+    if isinstance(candidates, (int, np.integer)):
+        m = int(candidates)
+        if m <= 0:
+            raise ValueError(f"pool size must be positive, got {m}")
+        if k == 1:
+            return np.array([int(rng.integers(0, m))], dtype=np.intp)
+        u = (np.arange(k, dtype=np.float64) + rng.random(k)) / float(k)
+        idx = np.clip(np.floor(float(m) * u).astype(np.intp), 0, m - 1)
+        return np.asarray(rng.permuted(idx), dtype=np.intp)
+    arr = np.asarray(candidates)
+    m = len(arr)
+    if m <= 0:
+        raise ValueError("candidates must be non-empty")
+    if k == 1:
+        return arr[np.array([int(rng.integers(0, m))], dtype=np.intp)]
+    u = (np.arange(k, dtype=np.float64) + rng.random(k)) / float(k)
+    pos = np.clip(np.floor(float(m) * u).astype(np.intp), 0, m - 1)
+    return arr[np.asarray(rng.permuted(pos), dtype=np.intp)]
+
+
+def _weather_rank_order(values: np.ndarray) -> np.ndarray:
+    """Return a permutation of ``0..n-1`` ordered along the dominant standardized weather axis."""
+    raw = np.asarray(values)
+    if raw.ndim == 1:
+        raw = raw[:, None]
+    n, p = raw.shape
+    if n <= 1 or p == 0:
+        return np.arange(n, dtype=np.intp)
+    z_cols: list[np.ndarray] = []
+    for j in range(p):
+        col_raw = raw[:, j]
+        if col_raw.dtype == np.bool_:
+            continue
+        col = (
+            np.asarray(col_raw, dtype=np.float64)
+            if np.issubdtype(col_raw.dtype, np.number)
+            else pd.to_numeric(pd.Series(col_raw), errors="coerce").to_numpy(dtype=np.float64)
+        )
+        fin = np.isfinite(col)
+        if not bool(fin.any()):
+            continue
+        vals_f = col[fin]
+        sd = float(np.std(vals_f))
+        if sd <= 1e-12:
+            continue
+        mu = float(np.mean(vals_f))
+        z_cols.append(np.where(fin, (col - mu) / sd, 0.0))
+    if not z_cols:
+        return np.arange(n, dtype=np.intp)
+    if len(z_cols) == 1:
+        return np.asarray(np.argsort(z_cols[0], kind="mergesort"), dtype=np.intp)
+    z_mat = np.column_stack(z_cols)
+    _, vecs = np.linalg.eigh(z_mat.T @ z_mat)
+    v = vecs[:, -1]
+    pivot = int(np.argmax(np.abs(v)))
+    if v[pivot] < 0.0:
+        v = -v
+    score = z_mat @ v
+    return np.asarray(np.argsort(score, kind="mergesort"), dtype=np.intp)
+
+
+def _lhs_index_matrix(
+    candidates: np.ndarray | int, n_draws: int, horizon: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Return ``(n_draws, horizon)`` indices via per-step 1-D stratified Latin Hypercube Sampling."""
+    if isinstance(n_draws, (bool, np.bool_)) or int(n_draws) < 1:
+        raise ValueError(f"n_draws must be an integer >= 1, got {n_draws!r}")
+    if isinstance(horizon, (bool, np.bool_)) or int(horizon) < 0:
+        raise ValueError(f"horizon must be an integer >= 0, got {horizon!r}")
+    if isinstance(candidates, (bool, np.bool_)):
+        raise TypeError("candidates must be a positive integer or 1-D array, not bool")
+    k, h = int(n_draws), int(horizon)
+    if isinstance(candidates, (int, np.integer)):
+        m = int(candidates)
+        if m <= 0:
+            raise ValueError(f"pool size must be positive, got {m}")
+        if h == 0:
+            return np.empty((k, 0), dtype=np.intp)
+        if k == 1:
+            return np.asarray(rng.integers(0, m, size=(1, h)), dtype=np.intp)
+        strata = np.arange(k, dtype=np.float64)[:, None]
+        u = (strata + rng.random((k, h))) / float(k)
+        raw = np.clip(np.floor(float(m) * u).astype(np.intp), 0, m - 1)
+        return np.asarray(rng.permuted(raw, axis=0), dtype=np.intp)
+    arr = np.asarray(candidates)
+    m = len(arr)
+    if m <= 0:
+        raise ValueError("candidates must be non-empty")
+    if h == 0:
+        return np.empty((k, 0), dtype=arr.dtype)
+    if k == 1:
+        return arr[np.asarray(rng.integers(0, m, size=(1, h)), dtype=np.intp)]
+    strata = np.arange(k, dtype=np.float64)[:, None]
+    u = (strata + rng.random((k, h))) / float(k)
+    pos = np.clip(np.floor(float(m) * u).astype(np.intp), 0, m - 1)
+    return arr[np.asarray(rng.permuted(pos, axis=0), dtype=np.intp)]
+
+
 @dataclass
 class MetPool:
     """Counterfactual weather reservoir with calendar-aligned sampling and support gating."""
@@ -37,6 +144,9 @@ class MetPool:
         default_factory=dict, init=False, repr=False, compare=False
     )
     _missing_cache: tuple[np.ndarray, np.ndarray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _pointwise_order_cache: np.ndarray | None = field(
         default=None, init=False, repr=False, compare=False
     )
 
@@ -78,26 +188,62 @@ class MetPool:
             self._missing_cache = (some, empty)
         return self._missing_cache
 
-    def sample_pointwise(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
-        """Independent per-hour draws of complete weather rows (breaks temporal joint structure)."""
-        if len(self.df) == 0:
-            raise ValueError("MetPool is empty; cannot sample pointwise weather")
+    def _ordered_pointwise_pool(self) -> np.ndarray:
+        """Cached permutation of usable pointwise row indices ordered along the principal weather axis."""
+        if self._pointwise_order_cache is not None:
+            return self._pointwise_order_cache
         some, empty = self._missing_rows()
         lacking = empty if some.all() else some
-        if lacking.any():
-            usable = np.flatnonzero(~lacking)
-            chosen = usable[rng.integers(0, len(usable), size=length)]
-        else:
-            chosen = rng.integers(0, len(self.df), size=length)
-        src_dates = [str(self.df.index[int(i)]) for i in chosen]
-        out = (
-            self.df.iloc[chosen]
-            .reset_index(drop=True)
-            .set_index(pd.date_range("2000-01-01", periods=length, freq="h"))
+        base_idx = (
+            np.flatnonzero(~lacking) if lacking.any() else np.arange(len(self.df), dtype=np.intp)
         )
-        out.attrs["source_dates"] = (src_dates[0], src_dates[-1]) if src_dates else None
-        out.attrs["sample_mode"] = "record_pointwise"
-        return out
+        num_cols = [
+            c
+            for c in self.met_cols
+            if c in self.df.columns and pd.api.types.is_numeric_dtype(self.df[c])
+        ]
+        if num_cols and len(base_idx) > 1:
+            mat = self.df[num_cols].iloc[base_idx].to_numpy(dtype=np.float64, na_value=np.nan)
+            ordered = base_idx[_weather_rank_order(mat)]
+        else:
+            ordered = np.asarray(base_idx, dtype=np.intp)
+        self._pointwise_order_cache = ordered
+        return ordered
+
+    def sample_pointwise_batch(
+        self, length: int, n_draws: int, rng: np.random.Generator
+    ) -> list[pd.DataFrame]:
+        """Draw ``n_draws`` pointwise weather frames of ``length`` rows via per-hour 1-D LHS."""
+        if len(self.df) == 0:
+            raise ValueError("MetPool is empty; cannot sample pointwise weather")
+        if isinstance(length, (bool, np.bool_)) or int(length) < 0:
+            raise ValueError(f"length must be an integer >= 0, got {length!r}")
+        if isinstance(n_draws, (bool, np.bool_)) or int(n_draws) < 1:
+            raise ValueError(f"n_draws must be an integer >= 1, got {n_draws!r}")
+        if int(n_draws) == 1:
+            some, empty = self._missing_rows()
+            lacking = empty if some.all() else some
+            pool_ref: np.ndarray | int = np.flatnonzero(~lacking) if lacking.any() else len(self.df)
+        else:
+            pool_ref = self._ordered_pointwise_pool()
+        chosen_mat = _lhs_index_matrix(pool_ref, int(n_draws), int(length), rng)
+        grid_idx = pd.date_range("2000-01-01", periods=int(length), freq="h")
+        draws: list[pd.DataFrame] = []
+        for chosen in chosen_mat:
+            src_dates = (
+                (str(self.df.index[int(chosen[0])]), str(self.df.index[int(chosen[-1])]))
+                if len(chosen)
+                else None
+            )
+            out = self.df.iloc[chosen].reset_index(drop=True).set_index(grid_idx)
+            out.attrs["source_dates"] = src_dates
+            out.attrs["sample_mode"] = "record_pointwise"
+            draws.append(out)
+        return draws
+
+    def sample_pointwise(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
+        """Independent per-hour draws of complete weather rows (breaks temporal joint structure)."""
+        return self.sample_pointwise_batch(length, 1, rng)[0]
 
     def _contiguous_starts(self, length: int) -> np.ndarray | None:
         """Starts of usable ``length``-row blocks, or ``None`` if every start is one.
@@ -146,33 +292,50 @@ class MetPool:
         self._start_cache[length] = starts
         return starts
 
-    def sample_trajectory(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
-        """One contiguous block drawn from the record (preserves joint weather)."""
+    def sample_trajectories(
+        self, length: int, n_draws: int, rng: np.random.Generator
+    ) -> list[pd.DataFrame]:
+        """Draw ``n_draws`` contiguous blocks via 1-D randomized stratification across valid starts."""
+        if isinstance(length, (bool, np.bool_)) or int(length) < 0:
+            raise ValueError(f"length must be an integer >= 0, got {length!r}")
+        if isinstance(n_draws, (bool, np.bool_)) or int(n_draws) < 1:
+            raise ValueError(f"n_draws must be an integer >= 1, got {n_draws!r}")
         if length > len(self.df):
             raise ValueError(f"pool length {len(self.df)} < requested {length}")
         starts = self._contiguous_starts(length)
-        if starts is None:
-            start = int(rng.integers(0, len(self.df) - length + 1))
-        else:
-            start = int(starts[rng.integers(0, len(starts))])
-        out = self.df.iloc[start : start + length].copy()
-        if len(out):
-            out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
-        out.attrs["sample_mode"] = "record_trajectory"
-        return out
+        pool_ref: np.ndarray | int = (len(self.df) - length + 1) if starts is None else starts
+        chosen_starts = _stratified_choice(pool_ref, int(n_draws), rng)
+        draws: list[pd.DataFrame] = []
+        for s in chosen_starts:
+            start = int(s)
+            out = self.df.iloc[start : start + length].copy()
+            if len(out):
+                out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
+            out.attrs["sample_mode"] = "record_trajectory"
+            draws.append(out)
+        return draws
 
-    def sample_climatology(
+    def sample_trajectory(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
+        """One contiguous block drawn from the record (preserves joint weather)."""
+        return self.sample_trajectories(length, 1, rng)[0]
+
+    def sample_climatologies(
         self,
         around: pd.Timestamp,
         length: int,
+        n_draws: int,
         rng: np.random.Generator,
         window_days: int = 15,
         *,
         on_empty: str = "fallback",
-    ) -> pd.DataFrame | None:
-        """Draw a contiguous block whose start falls within ``window_days`` of ``around``'s day-of-year."""
+    ) -> list[pd.DataFrame] | None:
+        """Draw ``n_draws`` contiguous climatology blocks stratified evenly across matching years/dates."""
         if on_empty not in ("fallback", "skip", "raise"):
             raise ValueError(f"on_empty must be 'fallback', 'skip', or 'raise', got {on_empty!r}")
+        if isinstance(length, (bool, np.bool_)) or int(length) < 0:
+            raise ValueError(f"length must be an integer >= 0, got {length!r}")
+        if isinstance(n_draws, (bool, np.bool_)) or int(n_draws) < 1:
+            raise ValueError(f"n_draws must be an integer >= 1, got {n_draws!r}")
         if length > len(self.df):
             raise ValueError(f"pool length {len(self.df)} < requested {length}")
         doy = int(pd.Timestamp(around).dayofyear)
@@ -191,16 +354,36 @@ class MetPool:
                 )
             if on_empty == "skip":
                 return None
-            out = self.sample_trajectory(length, rng)
-            out.attrs["climatology_fallback"] = "no_candidates_in_doy_window"
-            out.attrs["sample_mode"] = "climatology_fallback"
-            return out
-        start = int(candidates[rng.integers(0, len(candidates))])
-        out = self.df.iloc[start : start + length].copy()
-        if len(out):
-            out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
-        out.attrs["sample_mode"] = "climatology"
-        return out
+            fallbacks = self.sample_trajectories(length, int(n_draws), rng)
+            for out in fallbacks:
+                out.attrs["climatology_fallback"] = "no_candidates_in_doy_window"
+                out.attrs["sample_mode"] = "climatology_fallback"
+            return fallbacks
+        chosen_starts = _stratified_choice(candidates, int(n_draws), rng)
+        draws: list[pd.DataFrame] = []
+        for s in chosen_starts:
+            start = int(s)
+            out = self.df.iloc[start : start + length].copy()
+            if len(out):
+                out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
+            out.attrs["sample_mode"] = "climatology"
+            draws.append(out)
+        return draws
+
+    def sample_climatology(
+        self,
+        around: pd.Timestamp,
+        length: int,
+        rng: np.random.Generator,
+        window_days: int = 15,
+        *,
+        on_empty: str = "fallback",
+    ) -> pd.DataFrame | None:
+        """Draw a contiguous block whose start falls within ``window_days`` of ``around``'s day-of-year."""
+        res = self.sample_climatologies(
+            around, length, 1, rng, window_days=window_days, on_empty=on_empty
+        )
+        return None if res is None else res[0]
 
     def check_context_continuity(
         self, context_tail: pd.DataFrame, future_head: pd.DataFrame
@@ -517,23 +700,18 @@ def _resolve_ext_pool(pool: MetPool | pd.DataFrame | None, met_cols: list[str]) 
 def _draw_pool_futures(
     pool: MetPool, future_index: pd.Index, horizon: int, design: ICNDesign, rng: np.random.Generator
 ) -> list[pd.DataFrame] | None:
-    draws: list[pd.DataFrame] = []
-    for _ in range(design.n_resamples):
-        if design.pool == "record_pointwise":
-            fm: pd.DataFrame | None = pool.sample_pointwise(horizon, rng)
-        elif design.pool == "record_trajectory":
-            fm = pool.sample_trajectory(horizon, rng)
-        else:
-            fm = pool.sample_climatology(
-                future_index[0],
-                horizon,
-                rng,
-                on_empty=design.climatology_empty_policy,
-            )
-        if fm is None:
-            return None
-        draws.append(fm)
-    return draws
+    n_draws = int(design.n_resamples)
+    if design.pool == "record_pointwise":
+        return pool.sample_pointwise_batch(horizon, n_draws, rng)
+    if design.pool == "record_trajectory":
+        return pool.sample_trajectories(horizon, n_draws, rng)
+    return pool.sample_climatologies(
+        pd.Timestamp(future_index[0]),
+        horizon,
+        n_draws,
+        rng,
+        on_empty=design.climatology_empty_policy,
+    )
 
 
 def _sample_cf_futures(

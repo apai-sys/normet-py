@@ -1028,3 +1028,72 @@ def test_a_version_2_draw_bank_reads_as_it_did(tmp_path) -> None:
     now, then = bank.aggregate(), ICNDrawBank.load(old).aggregate()
     pd.testing.assert_frame_equal(then.to_normet_frame(), now.to_normet_frame())
     pd.testing.assert_frame_equal(ICNDrawBank.load(path).aggregate().quantiles, now.quantiles)
+
+
+def test_stratified_and_lhs_pool_sampling_exact_marginals_and_variance_reduction() -> None:
+    """1-D stratified trajectory/climatology draws and per-step LHS keep exact uniform marginals while reducing MC variance."""
+    from normet.foundation._icn_pool import _lhs_index_matrix, _stratified_choice
+
+    rng = np.random.default_rng(123)
+    for bad_fn in (
+        lambda: _stratified_choice(True, 4, rng),
+        lambda: _stratified_choice(10, True, rng),
+        lambda: _stratified_choice(10, 0, rng),
+        lambda: _lhs_index_matrix(True, 4, 5, rng),
+        lambda: _lhs_index_matrix(10, True, 5, rng),
+        lambda: _lhs_index_matrix(10, 4, True, rng),
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            bad_fn()
+
+    # Exact discrete marginal 1/M even when K does not divide M or M < K.
+    for m_pool, k_draws in ((11, 4), (5, 12)):
+        counts = np.zeros(m_pool, dtype=np.int64)
+        for _ in range(8000):
+            np.add.at(counts, _stratified_choice(m_pool, k_draws, rng), 1)
+        probs = counts / counts.sum()
+        np.testing.assert_allclose(probs, np.full(m_pool, 1.0 / m_pool), atol=0.01)
+
+    # LHS matrix has zero artificial lock-step correlation between columns and covers strata.
+    lhs = _lhs_index_matrix(100, 20, 8, rng)
+    assert lhs.shape == (20, 8)
+    for col in range(8):
+        # Every 5-element stratum [5*k, 5*(k+1)) receives exactly one draw.
+        bins = np.sort(lhs[:, col] // 5)
+        np.testing.assert_array_equal(bins, np.arange(20))
+
+    # Multi-year autocorrelated climatology pool: batch stratified draws strictly reduce MC variance.
+    idx = pd.date_range("2019-01-01", "2023-12-31 23:00", freq="h")
+    n = len(idx)
+    r_w = np.random.default_rng(7)
+    syn = np.zeros(n)
+    alpha = np.exp(-1.0 / 72.0)
+    eps = r_w.standard_normal(n) * np.sqrt(1.0 - alpha**2)
+    for t in range(1, n):
+        syn[t] = alpha * syn[t - 1] + eps[t]
+    w = 10.0 + 0.9 * (idx.year.to_numpy() - 2021.0) + 3.0 * syn
+    pool = MetPool.from_frame(pd.DataFrame({"w": w}, index=idx), ["w"])
+    around = pd.Timestamp("2021-07-15")
+
+    strat_est = [
+        np.mean(
+            [
+                b["w"].to_numpy().mean()
+                for b in pool.sample_climatologies(around, 96, 16, np.random.default_rng(500 + s))
+            ]
+        )  # type: ignore[union-attr]
+        for s in range(150)
+    ]
+    iid_est = [
+        np.mean(
+            [
+                pool.sample_climatology(around, 96, np.random.default_rng(500 + s * 31 + k))["w"]
+                .to_numpy()
+                .mean()
+                for k in range(16)
+            ]
+        )  # type: ignore[index]
+        for s in range(150)
+    ]
+    assert abs(float(np.mean(strat_est)) - float(np.mean(iid_est))) < 0.15
+    assert float(np.var(strat_est)) < 0.75 * float(np.var(iid_est))

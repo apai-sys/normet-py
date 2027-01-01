@@ -55,6 +55,20 @@ class HarmonicCounterfactualResult:
             index=self.observed.index,
         )
 
+    def to_scm_frame(self) -> pd.DataFrame:
+        """Project onto :func:`normet.run_scm`'s panel-effect schema."""
+        idx = self.observed.index
+        return pd.DataFrame(
+            {
+                "observed": self.observed.to_numpy(dtype=float),
+                "synthetic": self.counterfactual_bau.reindex(idx).to_numpy(dtype=float),
+                "effect": self.absolute_impact.reindex(idx).to_numpy(dtype=float),
+                "lower": self.counterfactual_p10.reindex(idx).to_numpy(dtype=float),
+                "upper": self.counterfactual_p90.reindex(idx).to_numpy(dtype=float),
+            },
+            index=pd.Index(idx, name="date"),
+        )
+
 
 class HarmonicCounterfactual:
     """168-D DoW×Hour + Fourier harmonics + trend + optional covariates & Ridge CV counterfactual."""

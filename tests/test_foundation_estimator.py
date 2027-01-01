@@ -753,6 +753,40 @@ def test_deweather_rejects_unknown_options():
             est.deweather(df, "value", met_features=["ws"], n_samples=2, **kw)
 
 
+def test_deweather_lhs_batch_invariance_and_per_step_stratification():
+    """Per-step LHS redraws remain invariant to batch_size and stratify every forecast step."""
+    df = _met_frame(200)
+    est1, stub1 = _recording_estimator()
+    est3, stub3 = _recording_estimator()
+    est1.batch_size = 1
+    est3.batch_size = 3
+    kw = {
+        "met_features": ["ws"],
+        "n_samples": 10,
+        "random_state": 7,
+        "burn_in": 4,
+        "head": "nan",
+    }
+    out1 = est1.deweather(df, "value", **kw)
+    out3 = est3.deweather(df, "value", **kw)
+    pd.testing.assert_frame_equal(out1, out3)
+
+    # First block's 10 draws cover all 10 empirical decile strata of ws at every step independently.
+    first_block_ws = np.stack([c[2]["ws"].to_numpy() for c in stub1.calls[:10]], axis=0)
+    sorted_ws = np.sort(df["ws"].to_numpy())
+    for step_idx in range(first_block_ws.shape[1]):
+        ranks = np.searchsorted(sorted_ws, first_block_ws[:, step_idx])
+        np.testing.assert_array_equal(np.sort(ranks // 20), np.arange(10))
+
+    # Categorical / string covariate columns in met do not crash _weather_rank_order.
+    df_cat = df.assign(regime=np.where(np.arange(len(df)) % 2 == 0, "urban", "rural"))
+    est_cat, _ = _recording_estimator()
+    out_cat = est_cat.deweather(
+        df_cat, "value", met_features=["ws", "regime"], n_samples=4, random_state=3, head="nan"
+    )
+    assert out_cat["dew_mean"].iloc[GAP_L:].notna().all()
+
+
 def test_zero_shot_decomposition_survives_a_long_gap():
     """Every coalition skips the same blocks, so the gap stays NaN and the rest closes."""
     from normet import decompose

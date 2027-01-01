@@ -193,12 +193,41 @@ def _scm_metrics(
             backend = str(rows.index[0])
         if backend is None or backend not in rows.index or not rows.index.is_unique:
             raise ConfigError("Select a unique scm_backend from the comparison table")
-        return {**rows.loc[backend].to_dict(), "backend": backend}
+        row_out: dict[str, Any] = {str(k): v for k, v in rows.loc[backend].to_dict().items()}
+        row_out["backend"] = backend
+        if "post_att" in rows.columns and len(rows) > 1:
+            p_att = _finite(row_out.get("post_att"))
+            if p_att is not None:
+                others: list[tuple[str, float]] = []
+                for idx_k, r_k in rows.iterrows():
+                    name_k = str(idx_k)
+                    if name_k == backend:
+                        continue
+                    v_k = _finite(r_k.get("post_att"))
+                    if v_k is not None:
+                        others.append((name_k, v_k))
+                sc_others = [(k, v) for k, v in others if k != "did"]
+                peers = sc_others if sc_others else others
+                if peers:
+                    same = [
+                        (abs(p_att) <= 1e-12 and abs(v) <= 1e-12) or (p_att * v > 0.0)
+                        for _, v in peers
+                    ]
+                    row_out["challenger_routes"] = [k for k, _ in peers]
+                    row_out["challenger_sign_consistent"] = all(same)
+                    row_out["challenger_agreement"] = float(sum(same) / len(same))
+        return row_out
     obj: dict[str, Any] = (
         {"synthetic": result} if isinstance(result, pd.DataFrame) else dict(_mapping(result))
     )
     out = {**obj, **_mapping(obj.get("diagnostics"))}
     syn = obj.get("synthetic")
+    if isinstance(syn, pd.DataFrame) and isinstance(syn.attrs.get("scm_design"), Mapping):
+        d_meta = syn.attrs["scm_design"]
+        if "n_donors" not in out and isinstance(d_meta.get("donors"), list):
+            out["n_donors"] = len(d_meta["donors"])
+        if backend is None and isinstance(d_meta.get("backend"), str):
+            out["backend"] = d_meta["backend"]
     estimators = obj.get("estimators", {})
     if backend is None and "mcnnm" in estimators:
         backend = "mcnnm"
@@ -370,6 +399,9 @@ def extract_diagnostic_signals(
             "placebo_p_value",
         ):
             data["scm_" + key] = metrics.get(key)
+        for c_key in ("challenger_routes", "challenger_sign_consistent", "challenger_agreement"):
+            if c_key in metrics:
+                data[c_key] = metrics[c_key]
         if "placebo" in metrics:
             data["scm_placebo_p_value"] = metrics["placebo"].get("p_value")
         scm_backend = scm_backend or metrics.get("backend") or metrics.get("scm_backend")
